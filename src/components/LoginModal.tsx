@@ -569,35 +569,35 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 overflow-y-auto flex items-start lg:items-center justify-center p-4 sm:p-6 ${
+      className={`fixed inset-0 z-50 overflow-y-auto overflow-x-hidden flex items-start lg:items-center justify-center p-3 sm:p-6 ${
         isAuthenticated ? 'bg-slate-900/65 backdrop-blur-xs' : 'bg-slate-50'
       }`}
     >
-      <div className="w-full max-w-5xl my-auto space-y-4">
+      <div className="w-full max-w-5xl min-w-0 my-auto space-y-4">
         {/* Top Software Information Header Banner */}
-        <header className="bg-[#0e1024] text-white rounded-2xl px-4 sm:px-5 py-3.5 shadow-md border border-slate-800/80 flex flex-col md:flex-row md:items-center justify-between gap-3.5">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="w-11 h-11 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+        <header className="bg-[#0e1024] text-white rounded-2xl p-4 sm:px-5 sm:py-3.5 shadow-md border border-slate-800/80 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 min-w-0">
+          <div className="flex items-center gap-3 sm:gap-3.5 min-w-0 flex-1">
+            <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-xs">
               <Building2 className="w-5 h-5" />
             </div>
-            <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-bold text-white tracking-tight truncate">
+            <div className="min-w-0 flex-1">
+              <h1 className="text-sm sm:text-lg font-bold text-white tracking-tight leading-snug break-words">
                 Phần mềm Tính Lương &amp; Quản lý Tiền Công
               </h1>
-              <p className="text-xs text-slate-300 truncate">
+              <p className="text-xs text-slate-300 leading-snug break-words">
                 Đồng bộ thời gian thực Google Drive / Google Sheets
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 flex-wrap">
-            <div className="inline-flex items-center bg-[#181b34] border border-slate-700/60 p-1 rounded-xl gap-1">
-              <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white text-slate-900 text-xs font-semibold shadow-xs whitespace-nowrap">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full lg:w-auto min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-center bg-[#181b34] border border-slate-700/60 p-1 rounded-xl gap-1 w-full lg:w-auto min-w-0">
+              <div className="flex items-center justify-center sm:justify-start gap-2 px-3 py-2 rounded-lg bg-white text-slate-900 text-xs font-semibold shadow-xs sm:whitespace-nowrap text-center">
                 <Cloud className="w-3.5 h-3.5 text-slate-800 shrink-0" />
                 <span>Dữ liệu Doanh nghiệp (Google Drive)</span>
               </div>
               <div
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap ${
+                className={`flex items-center justify-center sm:justify-start gap-1.5 px-3 py-1.5 sm:py-2 rounded-lg text-xs font-medium sm:whitespace-nowrap text-center ${
                   isHydratedForSelected ? 'text-emerald-300' : 'text-slate-300'
                 }`}
               >
@@ -610,7 +610,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
                 <span>Đóng</span>
@@ -642,17 +642,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         )}
 
         {/* Two-Column 3-Step Grid matching reference design */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start min-w-0">
           {/* LEFT COLUMN (7 cols): Step 1 + Step 2 */}
-          <div className="lg:col-span-7 space-y-5">
+          <div className="lg:col-span-7 space-y-4 sm:space-y-5 min-w-0">
             {/* CARD 1: Google Account Connection (Mandatory) */}
-            <section className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
+            <section className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4 min-w-0">
               <div className="flex items-center justify-between gap-3 flex-wrap">
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
                     1
                   </span>
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
                     Kết nối tài khoản Google (Bắt buộc)
                   </h2>
                 </div>
@@ -680,7 +680,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       {googleProfile.email || syncState.userEmail}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 flex-wrap shrink-0">
                     <button
                       type="button"
                       onClick={handleGoogleSignIn}
@@ -716,7 +716,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     type="button"
                     onClick={handleGoogleSignIn}
                     disabled={isGoogleProcessing}
-                    className="inline-flex items-center justify-center gap-2.5 px-4 py-2.5 bg-white text-slate-700 text-xs sm:text-sm font-semibold rounded-lg border border-slate-300 shadow-xs hover:bg-slate-50 active:bg-slate-100 transition-all cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-60"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-4 py-2.5 bg-white text-slate-700 text-xs sm:text-sm font-semibold rounded-lg border border-slate-300 shadow-xs hover:bg-slate-50 active:bg-slate-100 transition-all cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-60"
                   >
                     {isGoogleProcessing ? (
                       <RefreshCw className="w-4 h-4 animate-spin text-slate-500" />
@@ -736,16 +736,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
             {/* CARD 2: Select or Create Payroll Database */}
             <section
-              className={`bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4 transition-opacity ${
+              className={`bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4 min-w-0 transition-opacity ${
                 !isGoogleConnectedValid ? 'opacity-70' : ''
               }`}
             >
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
                     2
                   </span>
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900">
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 leading-snug">
                     Chọn hoặc tạo Cơ sở dữ liệu Bảng lương
                   </h2>
                 </div>
@@ -980,17 +980,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                             isSelected ? 'bg-slate-50/90' : 'hover:bg-slate-50/60'
                           }`}
                         >
-                          <div className="space-y-0.5">
-                            <div className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-tight">
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-tight break-words">
                               {file.companyName || file.name}
                             </div>
-                            <div className="text-[11px] font-mono text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                              <span className="truncate max-w-[340px]" title={file.name}>
+                            <div className="text-[11px] font-mono text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
+                              <span className="truncate max-w-full sm:max-w-[340px]" title={file.name}>
                                 File: {file.name}
                               </span>
                               <span>MST: {file.taxCode || '---'}</span>
                             </div>
-                            <div className="text-[11px] font-mono text-slate-500">
+                            <div className="text-[11px] font-mono text-slate-500 break-all">
                               Admin: {file.ownerEmail || googleProfile.email || syncState.userEmail || '---'}
                             </div>
                           </div>
@@ -1025,24 +1025,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               </div>
 
               {/* Direct link / ID input */}
-              <div className="space-y-1.5 pt-1">
+              <div className="space-y-1.5 pt-1 min-w-0">
                 <label className="block text-xs font-semibold text-slate-700">
                   Hoặc gán link / ID cơ sở dữ liệu Google Sheets để kết nối
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
                   <input
                     type="text"
                     placeholder="https://docs.google.com/spreadsheets/d/..."
                     value={customSheetInput}
                     onChange={e => setCustomSheetInput(e.target.value)}
                     disabled={!isGoogleConnectedValid || isGoogleProcessing}
-                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100"
+                    className="w-full sm:flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100"
                   />
                   <button
                     type="button"
                     onClick={handleConnectCustomSheet}
                     disabled={!isGoogleConnectedValid || !customSheetInput.trim() || isGoogleProcessing}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                   >
                     <Link2 className="w-3.5 h-3.5 text-slate-500" />
                     <span>Kiểm tra link</span>
@@ -1053,8 +1053,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </div>
 
           {/* RIGHT COLUMN (5 cols): Step 3 Software Login */}
-          <div className="lg:col-span-5">
-            <section className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-5 space-y-4">
+          <div className="lg:col-span-5 min-w-0">
+            <section className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 space-y-4 min-w-0">
               <div className="flex items-center gap-2.5">
                 <span className="w-6 h-6 rounded-full bg-slate-900 text-white text-xs font-bold flex items-center justify-center shrink-0 tabular-nums">
                   3
@@ -1066,11 +1066,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
               {/* Database + Hydration Readiness Summary Banner */}
               {isGoogleConnectedValid && selectedFileId && isHydratedForSelected ? (
-                <div className="rounded-xl border border-emerald-300 bg-emerald-50/75 p-3.5 space-y-1.5">
-                  <div className="text-xs sm:text-sm font-bold text-emerald-950 uppercase tracking-tight">
+                <div className="rounded-xl border border-emerald-300 bg-emerald-50/75 p-3.5 space-y-1.5 min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-emerald-950 uppercase tracking-tight break-words">
                     {displayCompanyName}
                   </div>
-                  <div className="text-xs font-mono text-emerald-900 break-words">
+                  <div className="text-xs font-mono text-emerald-900 break-all">
                     MST: {displayTaxCode} · {selectedFileName || selectedFileId}
                   </div>
                   <div className="flex items-start gap-1.5 text-xs text-emerald-700 pt-0.5 tabular-nums">
@@ -1123,7 +1123,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       }
                     }}
                     disabled={!isHydratedForSelected}
-                    className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 cursor-pointer"
+                    className="w-full max-w-full min-w-0 truncate px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400 cursor-pointer"
                   >
                     <option value="">-- Chọn tài khoản đăng nhập --</option>
                     {users.map(u => (
@@ -1144,12 +1144,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     placeholder="Nhập tên đăng nhập..."
                     value={username}
                     onChange={e => setUsername(e.target.value)}
-                    className="w-full px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                    className="w-full min-w-0 px-3 py-2 text-xs sm:text-sm bg-white border border-slate-300 rounded-lg text-slate-900 focus:ring-2 focus:ring-slate-900/15 focus:border-slate-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="text-xs font-semibold text-slate-700">Mật khẩu</label>
                     <button
                       type="button"
@@ -1230,17 +1230,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         </div>
 
         {/* Bottom Support & Contact Bar */}
-        <footer className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 text-xs sm:text-sm text-slate-800 font-medium">
-            <Phone className="w-4 h-4 text-violet-600 shrink-0" />
-            <span>
+        <footer className="bg-white rounded-2xl border border-slate-200/90 shadow-xs px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+          <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm text-slate-800 font-medium min-w-0">
+            <Phone className="w-4 h-4 text-violet-600 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="break-words">
               Hỗ trợ triển khai &amp; cấp bản quyền sử dụng:{' '}
               <strong className="font-semibold text-slate-900">Mr. Hoàng</strong>
             </span>
           </div>
           <a
             href="tel:0943970656"
-            className="text-xs sm:text-sm font-mono font-semibold text-violet-600 hover:text-violet-700 hover:underline whitespace-nowrap"
+            className="text-xs sm:text-sm font-mono font-semibold text-violet-600 hover:text-violet-700 hover:underline sm:whitespace-nowrap break-words"
           >
             Số điện thoại / Zalo: 0943.970.656 (0943970656)
           </a>
