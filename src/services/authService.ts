@@ -1,11 +1,11 @@
 import { initializeApp, getApps } from 'firebase/app';
-import { 
-  getAuth, 
-  signInWithPopup, 
-  GoogleAuthProvider, 
-  onAuthStateChanged, 
-  User, 
-  signOut 
+import {
+  getAuth,
+  signInWithPopup,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  User,
+  signOut
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -24,10 +24,17 @@ provider.setCustomParameters({
 export const GOOGLE_TOKEN_LIFETIME_MS = 55 * 60 * 1000;
 export const GOOGLE_DRIVE_CONNECTION_LOST_EVENT = 'google-drive-connection-lost';
 
+// Store OAuth access token strictly in JS memory (never in localStorage or sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedTokenTimestamp: number | null = null;
 let currentUser: User | null = null;
+
+// Clean up any legacy persisted OAuth token from older versions
+try {
+  localStorage.removeItem('google_access_token');
+  localStorage.removeItem('google_token_time');
+} catch (_) {}
 
 const clearStoredGoogleToken = () => {
   cachedAccessToken = null;
@@ -66,15 +73,9 @@ export const notifyGoogleNetworkError = (reason?: string) => {
 };
 
 export const getGoogleTokenRemainingMs = (): number => {
-  try {
-    const stored = cachedAccessToken || localStorage.getItem('google_access_token');
-    const ts = cachedTokenTimestamp ?? Number(localStorage.getItem('google_token_time') || 0);
-    if (!stored || !ts) return 0;
-    const remaining = GOOGLE_TOKEN_LIFETIME_MS - (Date.now() - ts);
-    return remaining > 0 ? remaining : 0;
-  } catch (_) {
-    return 0;
-  }
+  if (!cachedAccessToken || !cachedTokenTimestamp) return 0;
+  const remaining = GOOGLE_TOKEN_LIFETIME_MS - (Date.now() - cachedTokenTimestamp);
+  return remaining > 0 ? remaining : 0;
 };
 
 export const initAuth = (
@@ -84,11 +85,11 @@ export const initAuth = (
   return onAuthStateChanged(auth, async (user: User | null) => {
     currentUser = user;
     if (user) {
-      const storedToken = await getAccessToken();
-      if (storedToken) {
-        cachedAccessToken = storedToken;
-        if (onAuthSuccess) onAuthSuccess(user, storedToken);
+      const token = await getAccessToken();
+      if (token) {
+        if (onAuthSuccess) onAuthSuccess(user, token);
       } else if (!isSigningIn) {
+        clearStoredGoogleToken();
         if (onAuthFailure) onAuthFailure();
       }
     } else {
@@ -111,15 +112,16 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     cachedTokenTimestamp = now;
     currentUser = result.user;
 
-    // Lưu trữ token vào localStorage để giữ phiên khi làm việc & đóng mở tab
+    // Only store non-sensitive display metadata (never store access tokens)
     try {
-      localStorage.setItem('google_access_token', credential.accessToken);
-      localStorage.setItem('google_token_time', String(now));
       if (result.user.email) {
         localStorage.setItem('google_user_email', result.user.email);
       }
+      if (result.user.displayName) {
+        localStorage.setItem('google_user_display_name', result.user.displayName);
+      }
     } catch (e) {
-      console.warn('Lỗi lưu token vào localStorage:', e);
+      console.warn('Lỗi lưu thông tin hiển thị Google:', e);
     }
 
     return { user: result.user, accessToken: cachedAccessToken };
@@ -132,22 +134,13 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  try {
-    const stored = cachedAccessToken || localStorage.getItem('google_access_token');
-    const storedTime = cachedTokenTimestamp ?? Number(localStorage.getItem('google_token_time') || 0);
-    if (stored && storedTime) {
-      const elapsed = Date.now() - storedTime;
-      // Token Google thường có hạn 1 giờ (cho phép dùng trong 55 phút)
-      if (elapsed < GOOGLE_TOKEN_LIFETIME_MS) {
-        cachedAccessToken = stored;
-        cachedTokenTimestamp = storedTime;
-        return stored;
-      } else {
-        clearStoredGoogleToken();
-      }
+  if (cachedAccessToken && cachedTokenTimestamp) {
+    const elapsed = Date.now() - cachedTokenTimestamp;
+    // Token Google thường có hạn 1 giờ (cho phép dùng trong 55 phút)
+    if (elapsed < GOOGLE_TOKEN_LIFETIME_MS) {
+      return cachedAccessToken;
     }
-  } catch (e) {
-    console.warn('Lỗi đọc token:', e);
+    clearStoredGoogleToken();
   }
   return null;
 };
@@ -170,11 +163,27 @@ export const getCurrentUser = (): User | null => {
   return currentUser || auth.currentUser;
 };
 
+export const getGoogleUserProfile = (): { displayName: string | null; email: string | null } => {
+  const user = getCurrentUser();
+  try {
+    return {
+      displayName: user?.displayName || localStorage.getItem('google_user_display_name') || null,
+      email: user?.email || localStorage.getItem('google_user_email') || null
+    };
+  } catch (_) {
+    return {
+      displayName: user?.displayName || null,
+      email: user?.email || null
+    };
+  }
+};
+
 export const logout = async () => {
   await signOut(auth);
   clearStoredGoogleToken();
   currentUser = null;
   try {
     localStorage.removeItem('google_user_email');
+    localStorage.removeItem('google_user_display_name');
   } catch (_) {}
 };

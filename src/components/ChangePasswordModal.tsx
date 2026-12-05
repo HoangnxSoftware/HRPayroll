@@ -8,7 +8,7 @@ interface ChangePasswordModalProps {
 }
 
 export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClose }) => {
-  const { currentUser, updateUser } = useAuthRole();
+  const { currentUser, updateUser, verifyUserPassword } = useAuthRole();
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -23,8 +23,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
     setError(null);
     setSuccess(null);
 
-    // Verify old password
-    if (currentUser.password && currentUser.password !== oldPassword) {
+    // Verify old password (supports both SHA-256 hashed and legacy passwords)
+    if (currentUser.password && !verifyUserPassword(currentUser, oldPassword)) {
       setError('Mật khẩu hiện tại không chính xác!');
       return;
     }

@@ -20,9 +20,13 @@ import {
   SalaryCalculationBasis,
   WorkHistoryItem,
   InsuranceSalaryHistory,
-  DependentDeductionPeriod
+  DependentDeductionPeriod,
+  AppUser,
+  UserRole,
+  RolePermissions
 } from '../types';
 import { DEFAULT_TAX_BRACKETS, DEFAULT_TAX_EXEMPTION_RULES } from '../utils/payrollCalculator';
+import { hashPasswordForStorage } from '../utils/passwordUtils';
 
 export interface FullPayrollData {
   settings: SystemSettings;
@@ -33,6 +37,7 @@ export interface FullPayrollData {
   specialAllowances: SpecialAllowance[];
   timekeepings: TimekeepingRecord[];
   payrolls: PayrollRecord[];
+  users?: AppUser[];
 }
 
 export interface DriveSpreadsheetItem {
@@ -40,6 +45,9 @@ export interface DriveSpreadsheetItem {
   name: string;
   webViewLink?: string;
   modifiedTime?: string;
+  ownerEmail?: string;
+  companyName?: string;
+  taxCode?: string;
 }
 
 export interface NewCompanyInput {
@@ -52,6 +60,28 @@ export interface NewCompanyInput {
   currentYear?: number;
   currentMonth?: number;
 }
+
+// Track which Google Spreadsheet has completed full download/hydration in the active runtime session
+let hydratedSpreadsheetId: string | null = null;
+let hydratedAtTimestamp: number | null = null;
+
+export const markSpreadsheetHydrated = (spreadsheetId: string | null, hydrated: boolean): void => {
+  if (!hydrated || !spreadsheetId) {
+    hydratedSpreadsheetId = null;
+    hydratedAtTimestamp = null;
+    return;
+  }
+  hydratedSpreadsheetId = extractSpreadsheetId(spreadsheetId);
+  hydratedAtTimestamp = Date.now();
+};
+
+export const isSpreadsheetHydrated = (spreadsheetId?: string | null): boolean => {
+  if (!hydratedSpreadsheetId || !hydratedAtTimestamp) return false;
+  if (!spreadsheetId) return true;
+  return hydratedSpreadsheetId === extractSpreadsheetId(spreadsheetId);
+};
+
+export const getHydratedSpreadsheetId = (): string | null => hydratedSpreadsheetId;
 
 export const SHEET_NAMES = [
   'HeThong_CaiDat',
@@ -69,7 +99,8 @@ export const SHEET_NAMES = [
   'DanhMuc_PhuCap',
   'PhuCap_DacThu',
   'Bang_ChamCong',
-  'Bang_ThanhToanLuong'
+  'Bang_ThanhToanLuong',
+  'TaiKhoan_NguoiDung'
 ];
 
 /** Tên thư mục quản lý tập trung cơ sở dữ liệu trên Google Drive */
@@ -321,22 +352,28 @@ export const sanitizeValues = (rows: any[][]): string[][] => {
  */
 export const exportDataToGoogleSheets = async (
   spreadsheetId: string,
-  data: FullPayrollData
-): Promise<{ totalUpdatedCells: number }> => {
+  data: FullPayrollData,
+  options?: { allowInitialCreation?: boolean }
+): Promise<{ totalUpdatedCells: number; modifiedTime: string | null }> => {
   // Ngăn chặn đồng bộ khi đang ở chế độ Dữ liệu mẫu nội bộ để bảo vệ Google Sheets
   const isDemo = localStorage.getItem('payroll_is_demo_mode') === 'true';
   if (isDemo) {
     throw new Error('Hệ thống đang hoạt động ở chế độ "Dữ liệu mẫu nội bộ". Tính năng đồng bộ lên Google Sheets đã bị khóa nhằm tránh ghi đè dữ liệu mẫu vào cơ sở dữ liệu đã kết nối.');
   }
 
-  const token = await getAccessToken();
-  if (!token) {
-    throw new Error('Chưa có phiên truy cập Google hoặc phiên làm việc đã hết hạn. Vui lòng bấm "Đăng nhập Google" để cấp quyền đồng bộ.');
-  }
-
   const cleanId = extractSpreadsheetId(spreadsheetId);
   if (!cleanId) {
     throw new Error('ID hoặc đường dẫn Google Spreadsheet không hợp lệ.');
+  }
+
+  // Chặn đẩy dữ liệu nếu chưa nạp xong dữ liệu từ Google Sheets cho cơ sở dữ liệu này
+  if (!options?.allowInitialCreation && !isSpreadsheetHydrated(cleanId)) {
+    throw new Error('CHẶN ĐỒNG BỘ: Dữ liệu từ Google Sheets chưa được nạp xong. Hệ thống không cho phép đẩy dữ liệu lên khi chưa hoàn tất tải dữ liệu về.');
+  }
+
+  const token = await getAccessToken();
+  if (!token) {
+    throw new Error('Chưa có phiên truy cập Google hoặc phiên làm việc đã hết hạn. Vui lòng bấm "Đăng nhập Google" để cấp quyền đồng bộ.');
   }
 
   // 1. Kiểm tra quyền truy cập và danh sách sheet tabs hiện có cùng Sheet IDs
@@ -1302,7 +1339,34 @@ export const exportDataToGoogleSheets = async (
     console.warn('Lưu ý thiết lập định dạng TEXT cho sheet:', fmtErr);
   }
 
-  // 6. Gửi toàn bộ 14 bảng dữ liệu bằng API values:batchUpdate duy nhất với valueInputOption: 'RAW'
+  // 3.13 Sheet TaiKhoan_NguoiDung (Đồng bộ tài khoản phần mềm & phân quyền, mật khẩu băm SHA-256)
+  const userHeader = [
+    'Tên Đăng Nhập',
+    'Họ và Tên',
+    'Email',
+    'Vai Trò',
+    'Trạng Thái',
+    'Mã NV Liên Kết',
+    'Mật Khẩu (SHA-256)',
+    'Quyền Tùy Chỉnh (JSON)',
+    'ID Hệ Thống'
+  ];
+  const userRows = [
+    userHeader,
+    ...(data.users || []).map(u => [
+      u.username || '',
+      u.name || '',
+      u.email || '',
+      u.role || 'employee',
+      u.status === 'locked' ? 'Tạm khóa' : 'Đang hoạt động',
+      u.employeeId || '',
+      u.password ? hashPasswordForStorage(u.password) : '',
+      u.customPermissions ? JSON.stringify(u.customPermissions) : '',
+      u.id || ''
+    ])
+  ];
+
+  // 6. Gửi toàn bộ các bảng dữ liệu bằng API values:batchUpdate duy nhất với valueInputOption: 'RAW'
   // RAW đảm bảo Google Sheets lưu trữ nguyên bản toàn bộ dưới dạng TEXT, không tự động parse số hay ngày tháng!
   const updates = [
     { range: 'HeThong_CaiDat!A1', values: settingsRows },
@@ -1321,6 +1385,7 @@ export const exportDataToGoogleSheets = async (
     { range: 'PhuCap_DacThu!A1', values: allowanceRows },
     { range: 'Bang_ChamCong!A1', values: timekeepingRows },
     { range: 'Bang_ThanhToanLuong!A1', values: payrollRows },
+    ...(data.users && data.users.length > 0 ? [{ range: 'TaiKhoan_NguoiDung!A1', values: userRows }] : [])
   ];
 
   const batchRes = await fetch(
@@ -1348,12 +1413,26 @@ export const exportDataToGoogleSheets = async (
       const errJson = await batchRes.json();
       errMsg = errJson?.error?.message || errMsg;
     } catch (_) {}
+    if (batchRes.status === 401 || batchRes.status === 403) {
+      invalidateGoogleToken('Phiên đăng nhập Google Drive đã hết hạn hoặc mất quyền ghi.');
+    }
     throw new Error(`Đẩy dữ liệu lên Google Sheets thất bại (${batchRes.status}): ${errMsg}`);
   }
 
   const batchResult = await batchRes.json();
+  let modifiedTime: string | null = null;
+  try {
+    const meta = await fetchDriveFileMeta(cleanId);
+    modifiedTime = meta?.modifiedTime || new Date().toISOString();
+  } catch (_) {
+    modifiedTime = new Date().toISOString();
+  }
+
+  markSpreadsheetHydrated(cleanId, true);
+
   return {
-    totalUpdatedCells: batchResult.totalUpdatedCells || 0
+    totalUpdatedCells: batchResult.totalUpdatedCells || 0,
+    modifiedTime
   };
 };
 
@@ -1424,20 +1503,29 @@ export const listDriveSpreadsheets = async (): Promise<{
       `'${folder.id}' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`
     );
     const res = await fetch(
-      `https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=modifiedTime desc&fields=files(id,name,webViewLink,modifiedTime)&pageSize=100`,
+      `https://www.googleapis.com/drive/v3/files?q=${query}&orderBy=modifiedTime desc&fields=files(id,name,webViewLink,modifiedTime,owners(emailAddress))&pageSize=100`,
       {
         headers: { Authorization: `Bearer ${token}` }
       }
     );
 
     if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
+        invalidateGoogleToken('Phiên đăng nhập Google Drive đã hết hạn hoặc mất quyền đọc.');
+      }
       const err = await res.text();
       console.warn('Lỗi gọi Drive files.list trong thư mục HR-Salary:', err);
       return { folder, files: [] };
     }
 
     const data = await res.json();
-    const files: DriveSpreadsheetItem[] = data.files || [];
+    const files: DriveSpreadsheetItem[] = (data.files || []).map((f: any) => ({
+      id: f.id,
+      name: f.name,
+      webViewLink: f.webViewLink,
+      modifiedTime: f.modifiedTime,
+      ownerEmail: f.owners?.[0]?.emailAddress
+    }));
     return { folder, files };
   } catch (error) {
     console.error('Lỗi khi tải danh sách spreadsheet từ thư mục HR-Salary:', error);
@@ -1490,19 +1578,24 @@ export const fetchSpreadsheetDetails = async (
  * Tạo mới cơ sở dữ liệu trên Google Sheets cho một công ty mới hoàn toàn
  */
 export const createNewCompanySpreadsheet = async (
-  companyInfo: NewCompanyInput
+  companyInfo: NewCompanyInput,
+  initialUsers?: AppUser[]
 ): Promise<{
   id: string;
   url: string;
   title: string;
   cleanData: FullPayrollData;
   folder: DriveFolderInfo;
+  modifiedTime: string | null;
 }> => {
   const token = await getAccessToken();
   if (!token) throw new Error('Chưa đăng nhập Google hoặc phiên làm việc đã hết hạn.');
 
   const folder = await getOrCreateHRSalaryFolder(token);
   const cleanData = createEmptyCompanyData(companyInfo);
+  if (initialUsers && initialUsers.length > 0) {
+    cleanData.users = initialUsers;
+  }
   const title = `Bảng Lương & Nhân Sự - ${companyInfo.companyName.trim()}`;
 
   const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
@@ -1529,29 +1622,61 @@ export const createNewCompanySpreadsheet = async (
   const url = createdData.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${id}/edit`;
 
   await moveSpreadsheetToFolder(id, folder.id, token);
-  await exportDataToGoogleSheets(id, cleanData);
+  const exportRes = await exportDataToGoogleSheets(id, cleanData, { allowInitialCreation: true });
+  markSpreadsheetHydrated(id, true);
 
   return {
     id,
     url,
     title,
     cleanData,
-    folder
+    folder,
+    modifiedTime: exportRes.modifiedTime
   };
 };
 
 /**
+ * Đọc metadata tệp (modifiedTime, tên, link) từ Google Drive API
+ */
+export const fetchDriveFileMeta = async (
+  spreadsheetId: string
+): Promise<{ id: string; name: string; modifiedTime: string | null; webViewLink?: string; ownerEmail?: string } | null> => {
+  const token = await getAccessToken();
+  if (!token) return null;
+  const cleanId = extractSpreadsheetId(spreadsheetId);
+  if (!cleanId) return null;
+
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${cleanId}?fields=id,name,modifiedTime,webViewLink,owners(emailAddress)`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    return {
+      id: json.id || cleanId,
+      name: json.name || '',
+      modifiedTime: json.modifiedTime || null,
+      webViewLink: json.webViewLink,
+      ownerEmail: json.owners?.[0]?.emailAddress
+    };
+  } catch (_) {
+    return null;
+  }
+};
+
+/**
  * Đọc toàn bộ dữ liệu cấu hình công ty, danh mục phòng ban, chức vụ, ngày nghỉ lễ tết,
- * cơ sở tính lương, BHXH, thuế và toàn bộ nhân sự từ Google Sheets về ứng dụng.
+ * cơ sở tính lương, BHXH, thuế, tài khoản và toàn bộ nhân sự từ Google Sheets về ứng dụng.
  */
 export const importFullDataFromGoogleSheets = async (
   spreadsheetId: string
-): Promise<Partial<FullPayrollData>> => {
+): Promise<Partial<FullPayrollData> & { remoteModifiedTime?: string | null }> => {
   const token = await getAccessToken();
   if (!token) throw new Error('Chưa đăng nhập Google hoặc phiên làm việc đã hết hạn.');
 
   const cleanId = extractSpreadsheetId(spreadsheetId);
-  const result: Partial<FullPayrollData> = {};
+  const result: Partial<FullPayrollData> & { remoteModifiedTime?: string | null } = {};
 
   // Helper fetch values
   const fetchValues = async (range: string): Promise<string[][]> => {
@@ -2547,6 +2672,54 @@ export const importFullDataFromGoogleSheets = async (
     console.warn('Lỗi đọc Bang_ThanhToanLuong:', err);
   }
 
+  // 13. Đọc Tài Khoản Người Dùng (TaiKhoan_NguoiDung)
+  try {
+    const userRows = await fetchValues('TaiKhoan_NguoiDung!A2:I200');
+    if (userRows.length > 0) {
+      result.users = userRows
+        .filter(r => r && r[0])
+        .map((r, idx): AppUser => {
+          const rawRole = String(r[3] || 'employee').trim().toLowerCase();
+          const role: UserRole =
+            rawRole === 'admin' || rawRole === 'accountant' || rawRole === 'payroll' || rawRole === 'employee'
+              ? (rawRole as UserRole)
+              : rawRole.includes('trưởng') ? 'accountant'
+              : rawRole.includes('lương') ? 'payroll'
+              : rawRole.includes('quản trị') ? 'admin' : 'employee';
+          const statusStr = String(r[4] || '').toLowerCase();
+          const status: 'active' | 'locked' = statusStr.includes('khóa') || statusStr === 'locked' ? 'locked' : 'active';
+          let customPermissions: Partial<RolePermissions> | undefined = undefined;
+          if (r[7] && String(r[7]).trim().startsWith('{')) {
+            try {
+              customPermissions = JSON.parse(String(r[7]));
+            } catch (_) {}
+          }
+          return {
+            id: r[8] ? String(r[8]).trim() : `user-imp-${idx + 1}`,
+            username: String(r[0]).trim(),
+            name: String(r[1] || r[0]).trim(),
+            email: String(r[2] || '').trim(),
+            role,
+            status,
+            employeeId: r[5] ? String(r[5]).trim() : undefined,
+            password: r[6] ? String(r[6]).trim() : undefined,
+            customPermissions
+          };
+        });
+    }
+  } catch (err) {
+    console.warn('Lỗi đọc TaiKhoan_NguoiDung:', err);
+  }
+
+  // Đọc thời điểm cập nhật gần nhất từ Drive metadata & đánh dấu đã nạp xong
+  try {
+    const meta = await fetchDriveFileMeta(cleanId);
+    result.remoteModifiedTime = meta?.modifiedTime || new Date().toISOString();
+  } catch (_) {
+    result.remoteModifiedTime = new Date().toISOString();
+  }
+
+  markSpreadsheetHydrated(cleanId, true);
   return result;
 };
 
@@ -2555,8 +2728,178 @@ export const importFullDataFromGoogleSheets = async (
  */
 export const importDataFromGoogleSheets = async (
   spreadsheetId: string
-): Promise<Partial<FullPayrollData>> => {
+): Promise<Partial<FullPayrollData> & { remoteModifiedTime?: string | null }> => {
   return importFullDataFromGoogleSheets(spreadsheetId);
+};
+
+export interface TwoWayMergeSummary {
+  mergedData: FullPayrollData;
+  addedFromRemote: {
+    employees: number;
+    dependents: number;
+    allowances: number;
+    timekeepings: number;
+    meals: number;
+    users: number;
+  };
+  remoteModifiedTime: string | null;
+}
+
+/**
+ * Gộp dữ liệu 2 chiều giữa bản cục bộ hiện tại và bản mới nhất từ Google Sheets:
+ * - Bảo toàn thay đổi mới nhất của người dùng trên máy hiện tại (local overrides)
+ * - Tự động bổ sung các bản ghi mới được tạo trên Google Sheets từ thiết bị khác
+ */
+export const mergeTwoWayPayrollData = (
+  localData: FullPayrollData,
+  remoteData: Partial<FullPayrollData> & { remoteModifiedTime?: string | null },
+  deletedIds?: Set<string>
+): TwoWayMergeSummary => {
+  const isDeleted = (id?: string) => Boolean(id && deletedIds && deletedIds.has(id));
+
+  const mergeByKey = <T>(
+    localList: T[],
+    remoteList: T[] | undefined,
+    getKey: (item: T) => string,
+    getId?: (item: T) => string
+  ): { merged: T[]; addedCount: number } => {
+    const localMap = new Map<string, T>();
+    localList.forEach(item => {
+      localMap.set(getKey(item), item);
+    });
+    let addedCount = 0;
+    const merged = [...localList];
+    (remoteList || []).forEach(rem => {
+      const remId = getId ? getId(rem) : getKey(rem);
+      if (isDeleted(remId)) return;
+      const key = getKey(rem);
+      if (!localMap.has(key)) {
+        merged.push(rem);
+        localMap.set(key, rem);
+        addedCount += 1;
+      }
+    });
+    return { merged, addedCount };
+  };
+
+  // Merge settings catalogs (local base + remote newly-added departments/positions/holidays/catalog)
+  const mergedSettings: SystemSettings = { ...localData.settings };
+  if (remoteData.settings) {
+    mergedSettings.departments = mergeByKey(
+      localData.settings.departments || [],
+      remoteData.settings.departments,
+      d => d.id || d.code.toLowerCase(),
+      d => d.id
+    ).merged;
+    mergedSettings.positions = mergeByKey(
+      localData.settings.positions || [],
+      remoteData.settings.positions,
+      p => p.id || p.code.toLowerCase(),
+      p => p.id
+    ).merged;
+    mergedSettings.holidays = mergeByKey(
+      localData.settings.holidays || [],
+      remoteData.settings.holidays,
+      h => `${h.date}_${h.name.toLowerCase()}`,
+      h => h.id
+    ).merged;
+    mergedSettings.allowanceCatalog = mergeByKey(
+      localData.settings.allowanceCatalog || [],
+      remoteData.settings.allowanceCatalog,
+      c => c.id || c.code.toLowerCase(),
+      c => c.id
+    ).merged;
+  }
+
+  const empMerge = mergeByKey(
+    localData.employees,
+    remoteData.employees,
+    e => e.id || e.employeeCode.toLowerCase(),
+    e => e.id
+  );
+  const depMerge = mergeByKey(
+    localData.dependents,
+    remoteData.dependents,
+    d => d.id,
+    d => d.id
+  );
+  const insMerge = mergeByKey(
+    localData.insurances,
+    remoteData.insurances,
+    i => i.employeeId || i.id,
+    i => i.id
+  );
+  const mealMerge = mergeByKey(
+    localData.mealRegistrations,
+    remoteData.mealRegistrations,
+    m => `${m.employeeId}_${m.month || ''}`,
+    m => m.id
+  );
+  const allowMerge = mergeByKey(
+    localData.specialAllowances,
+    remoteData.specialAllowances,
+    a => a.id,
+    a => a.id
+  );
+  const tkMerge = mergeByKey(
+    localData.timekeepings,
+    remoteData.timekeepings,
+    t => `${t.employeeId}_${String(t.month || '')}`,
+    t => t.id
+  );
+  const userMerge = mergeByKey(
+    localData.users || [],
+    remoteData.users,
+    u => u.username.toLowerCase(),
+    u => u.id
+  );
+
+  return {
+    mergedData: {
+      settings: mergedSettings,
+      employees: empMerge.merged,
+      dependents: depMerge.merged,
+      insurances: insMerge.merged,
+      mealRegistrations: mealMerge.merged,
+      specialAllowances: allowMerge.merged,
+      timekeepings: tkMerge.merged,
+      payrolls: localData.payrolls,
+      users: userMerge.merged
+    },
+    addedFromRemote: {
+      employees: empMerge.addedCount,
+      dependents: depMerge.addedCount,
+      allowances: allowMerge.addedCount,
+      timekeepings: tkMerge.addedCount,
+      meals: mealMerge.addedCount,
+      users: userMerge.addedCount
+    },
+    remoteModifiedTime: remoteData.remoteModifiedTime || null
+  };
+};
+
+/**
+ * Bổ sung thông tin Tên đơn vị & MST cho danh sách file bảng tính trong thư mục HR-Salary
+ */
+export const enrichDriveSpreadsheets = async (
+  files: DriveSpreadsheetItem[]
+): Promise<DriveSpreadsheetItem[]> => {
+  if (!files || files.length === 0) return [];
+  const enriched = await Promise.all(
+    files.map(async file => {
+      try {
+        const legal = await fetchSpreadsheetLegalInfo(file.id);
+        return {
+          ...file,
+          companyName: legal?.companyName || undefined,
+          taxCode: legal?.taxCode || undefined
+        };
+      } catch (_) {
+        return file;
+      }
+    })
+  );
+  return enriched;
 };
 
 export interface SpreadsheetLegalInfo {

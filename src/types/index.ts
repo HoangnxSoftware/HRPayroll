@@ -557,6 +557,7 @@ export interface AppUser {
 export interface GoogleSyncState {
   isConnected: boolean;
   userEmail: string | null;
+  userDisplayName?: string | null;
   spreadsheetId: string | null;
   spreadsheetName?: string | null;
   spreadsheetUrl: string | null;
@@ -565,4 +566,8 @@ export interface GoogleSyncState {
   syncMessage: string | null;
   syncSuccess: boolean;
   isDemoMode?: boolean; // Chế độ dữ liệu mẫu nội bộ - khóa đồng bộ lên Google Sheets
+  isDataLoaded?: boolean; // Đã nạp xong toàn bộ dữ liệu từ Google Sheets cho phiên hiện tại
+  loadedSpreadsheetId?: string | null; // ID bảng tính đã nạp xong
+  lastRemoteModifiedTime?: string | null; // Thời điểm cập nhật gần nhất trên Drive
+  hasUnsyncedChanges?: boolean; // Có thay đổi cục bộ chưa đẩy lên Google Sheets
 }

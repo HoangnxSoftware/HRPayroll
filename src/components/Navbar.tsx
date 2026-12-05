@@ -1,22 +1,16 @@
 import React from 'react';
-import { 
-  Building2, 
-  ShieldCheck, 
-  Cloud, 
-  Calendar, 
-  ExternalLink, 
-  UserCircle2, 
-  ChevronDown,
+import {
+  Building2,
+  Cloud,
+  Calendar,
   Menu,
-  CheckCircle2,
-  FileSpreadsheet,
-  LogIn,
   Lock,
-  AlertTriangle,
   PanelLeftClose,
-  PanelLeftOpen
+  PanelLeftOpen,
+  ArrowUpDown,
+  AlertCircle
 } from 'lucide-react';
-import { SystemSettings, GoogleSyncState, UserRole, Employee } from '../types';
+import { SystemSettings, GoogleSyncState, Employee } from '../types';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { UserProfileMenu } from './UserProfileMenu';
 import { getAvailableYears } from '../utils/payrollCalculator';
@@ -50,14 +44,16 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenLoginModal,
   onRequestLogout
 }) => {
-  const { 
-    currentUser,
-    currentUserRole, 
-    setCurrentUserRole, 
-    selectedEmployeeIdForSelf, 
-    setSelectedEmployeeIdForSelf, 
-    roleLabel 
+  const {
+    currentUserRole,
+    selectedEmployeeIdForSelf,
+    setSelectedEmployeeIdForSelf
   } = useAuthRole();
+
+  const isDataHydrated =
+    Boolean(syncState.spreadsheetId) &&
+    Boolean(syncState.isDataLoaded) &&
+    syncState.loadedSpreadsheetId === syncState.spreadsheetId;
 
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-2xs">
@@ -75,7 +71,11 @@ export const Navbar: React.FC<NavbarProps> = ({
           {onToggleSidebarCollapse && (
             <button
               onClick={onToggleSidebarCollapse}
-              title={isSidebarCollapsed ? "Mở rộng thanh menu (Ctrl+B)" : "Thu gọn menu để mở rộng tối đa không gian làm việc (Ctrl+B)"}
+              title={
+                isSidebarCollapsed
+                  ? 'Mở rộng thanh menu (Ctrl+B)'
+                  : 'Thu gọn menu để mở rộng tối đa không gian làm việc (Ctrl+B)'
+              }
               className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 border border-slate-200/80 rounded-xl cursor-pointer transition-colors shrink-0"
             >
               {isSidebarCollapsed ? (
@@ -106,7 +106,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 hidden md:block truncate">
-                Phần mềm Quản lý Tiền lương & Nhân sự Doanh nghiệp
+                Phần mềm Quản lý Tiền lương &amp; Nhân sự Doanh nghiệp
               </div>
             </div>
           </div>
@@ -123,7 +123,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               className="bg-transparent border-none text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pr-1"
             >
               {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
-                <option key={m} value={m}>Tháng {m}</option>
+                <option key={m} value={m}>
+                  Tháng {m}
+                </option>
               ))}
             </select>
             <span className="text-slate-400">/</span>
@@ -131,7 +133,10 @@ export const Navbar: React.FC<NavbarProps> = ({
               value={settings.currentYear}
               onChange={e => {
                 if (e.target.value === 'custom') {
-                  const input = window.prompt('Nhập năm làm việc muốn chuyển tới (VD: 2022, 2030):', String(settings.currentYear));
+                  const input = window.prompt(
+                    'Nhập năm làm việc muốn chuyển tới (VD: 2022, 2030):',
+                    String(settings.currentYear)
+                  );
                   const yr = parseInt(input || '', 10);
                   if (yr >= 1990 && yr <= 2100) {
                     onMonthChange(settings.currentMonth, yr);
@@ -143,54 +148,72 @@ export const Navbar: React.FC<NavbarProps> = ({
               className="bg-transparent border-none text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pl-1"
             >
               {getAvailableYears(settings.currentYear).map(y => (
-                <option key={y} value={y}>{y}</option>
+                <option key={y} value={y}>
+                  {y}
+                </option>
               ))}
               <option value="custom">+ Năm khác...</option>
             </select>
           </div>
 
-          {/* Google Sheets Sync Pill */}
+          {/* Google Sheets Two-Way Sync Button */}
           {currentUserRole !== 'employee' && (
             <button
               onClick={onOpenSync}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer whitespace-nowrap ${
                 syncState.isDemoMode
                   ? 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100'
-                  : syncState.isConnected
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                    : syncState.spreadsheetId
+                  : !isDataHydrated
+                    ? 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
+                    : !syncState.isConnected
                       ? 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
-                      : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                      : syncState.hasUnsyncedChanges
+                        ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                        : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
               }`}
               title={
                 syncState.isDemoMode
-                  ? 'Dữ liệu mẫu nội bộ: Đã KHÓA đồng bộ Google Sheets để bảo vệ cơ sở dữ liệu'
-                  : syncState.isConnected 
-                    ? `Google Sheets: ${syncState.spreadsheetName || syncState.userEmail}` 
-                    : syncState.spreadsheetId
+                  ? 'Dữ liệu mẫu nội bộ: Đã khóa đồng bộ Google Sheets'
+                  : !isDataHydrated
+                    ? 'Chưa nạp xong dữ liệu từ Google Sheets — Khóa đẩy dữ liệu'
+                    : !syncState.isConnected
                       ? 'Kết nối Google Drive đã mất hoặc hết phiên — Nhấp để kết nối lại'
-                      : 'Chưa kết nối Google Drive — Nhấp để kết nối đồng bộ'
+                      : syncState.hasUnsyncedChanges
+                        ? 'Có thay đổi chưa đồng bộ — Nhấp để đồng bộ 2 chiều với Google Sheets'
+                        : `Đã đồng bộ 2 chiều: ${syncState.spreadsheetName || syncState.userEmail}`
               }
             >
-              {syncState.isDemoMode ? <Lock className="w-3.5 h-3.5 text-red-600" /> : <Cloud className="w-3.5 h-3.5" />}
-              <span className="hidden md:inline max-w-[160px] truncate">
-                {syncState.isDemoMode 
-                  ? 'Dữ liệu mẫu (Khóa sync)' 
-                  : syncState.isConnected 
-                    ? (syncState.spreadsheetName || 'Google Sheets') 
-                    : syncState.spreadsheetId
+              {syncState.isDemoMode ? (
+                <Lock className="w-3.5 h-3.5 text-red-600" />
+              ) : !isDataHydrated ? (
+                <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+              ) : syncState.isConnected ? (
+                <ArrowUpDown className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden md:inline max-w-[170px] truncate">
+                {syncState.isDemoMode
+                  ? 'Dữ liệu mẫu (Khóa sync)'
+                  : !isDataHydrated
+                    ? 'Chưa nạp xong dữ liệu'
+                    : !syncState.isConnected
                       ? 'Kết nối lại Drive'
-                      : 'Chưa nối Google Drive'}
+                      : syncState.hasUnsyncedChanges
+                        ? 'Đồng bộ 2 chiều'
+                        : syncState.spreadsheetName || 'Đã đồng bộ 2 chiều'}
               </span>
-              <span className={`w-2 h-2 rounded-full ${
-                syncState.isDemoMode
-                  ? 'bg-red-500 ring-2 ring-red-200'
-                  : syncState.isConnected
-                    ? 'bg-emerald-500'
-                    : syncState.spreadsheetId
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  syncState.isDemoMode
+                    ? 'bg-red-500 ring-2 ring-red-200'
+                    : !isDataHydrated || !syncState.isConnected
                       ? 'bg-rose-500 animate-pulse'
-                      : 'bg-amber-500'
-              }`}></span>
+                      : syncState.hasUnsyncedChanges
+                        ? 'bg-amber-500 animate-pulse'
+                        : 'bg-emerald-500'
+                }`}
+              ></span>
             </button>
           )}
 
@@ -203,7 +226,9 @@ export const Navbar: React.FC<NavbarProps> = ({
               title="Chọn nhân viên để xem phiếu lương"
             >
               {employees.map(emp => (
-                <option key={emp.id} value={emp.id}>{emp.fullName}</option>
+                <option key={emp.id} value={emp.id}>
+                  {emp.fullName}
+                </option>
               ))}
             </select>
           )}
@@ -222,4 +247,3 @@ export const Navbar: React.FC<NavbarProps> = ({
     </header>
   );
 };
-

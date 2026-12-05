@@ -46,8 +46,7 @@ export class ErrorBoundary extends Component<Props, State> {
       keysToClean.forEach(k => {
         try { localStorage.removeItem(k); } catch (_) {}
       });
-      // Đặt chế độ an toàn
-      localStorage.setItem('payroll_is_demo_mode', 'true');
+      localStorage.setItem('payroll_is_demo_mode', 'false');
       this.setState({ resetSuccessMessage: 'Đã dọn dẹp dữ liệu lưu đệm hỏng. Đang tải lại...' });
       setTimeout(() => {
         window.location.reload();

@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { UserRole, AppUser, RolePermissions } from '../types';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { UserRole, AppUser } from '../types';
 import { INITIAL_USERS } from '../data/initialData';
+import { verifyPasswordMatch } from '../utils/passwordUtils';
 
 export const OFFICIAL_DEFAULT_ADMIN_PASSWORD = 'Joeblack0107@';
 export const DEMO_DEFAULT_ADMIN_PASSWORD = '123';
@@ -10,11 +11,13 @@ interface AuthRoleContextType {
   currentUser: AppUser | null;
   isAuthenticated: boolean;
   authMode: 'official' | 'demo';
-  validateCredentials: (username: string, password: string | undefined, isDemo: boolean) => { success: boolean; error?: string; user?: AppUser };
+  validateCredentials: (username: string, password: string | undefined, isDemo?: boolean) => { success: boolean; error?: string; user?: AppUser };
+  verifyUserPassword: (user: AppUser, candidatePassword: string) => boolean;
   login: (username: string, password?: string, isDemo?: boolean) => { success: boolean; error?: string };
   logout: () => void;
   resetOfficialAdminPassword: () => void;
   resetOfficialUsersForNewDatabase: () => void;
+  syncOfficialUsersFromSheet: (sheetUsers?: AppUser[] | null) => void;
   switchUser: (userId: string) => void;
   addUser: (user: AppUser) => void;
   updateUser: (user: AppUser) => void;
@@ -80,7 +83,7 @@ export const createNewDatabaseAdminUser = (): AppUser[] => [
     id: 'user-admin',
     username: 'admin',
     password: OFFICIAL_DEFAULT_ADMIN_PASSWORD,
-    name: 'admin',
+    name: 'Quản trị viên (Admin)',
     email: 'admin@company.com.vn',
     role: 'admin',
     status: 'active',
@@ -89,13 +92,8 @@ export const createNewDatabaseAdminUser = (): AppUser[] => [
 ];
 
 export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [authMode, setAuthMode] = useState<'official' | 'demo'>(() => {
-    try {
-      return localStorage.getItem('payroll_is_demo_mode') === 'true' ? 'demo' : 'official';
-    } catch {
-      return 'official';
-    }
-  });
+  // Always default to official mode so Google Drive & Google Sheets database gate applies
+  const [authMode, setAuthMode] = useState<'official' | 'demo'>('official');
 
   const [officialUsers, setOfficialUsers] = useState<AppUser[]>(() => {
     try {
@@ -134,7 +132,6 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Khởi tạo currentUser = null để khi mở hoặc chạy phần mềm luôn hiện cửa sổ đăng nhập đầu tiên
   const [currentUser, setCurrentUser] = useState<AppUser | null>(null);
 
-  // Lưu danh sách người dùng chính thức và demo vào localStorage khi thay đổi
   useEffect(() => {
     try {
       localStorage.setItem(OFFICIAL_USERS_STORAGE_KEY, JSON.stringify(officialUsers));
@@ -151,7 +148,6 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [demoUsers]);
 
-  // Lưu phiên đăng nhập hiện tại
   useEffect(() => {
     try {
       if (currentUser) {
@@ -193,10 +189,19 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const verifyUserPassword = useCallback((user: AppUser, candidatePassword: string): boolean => {
+    const expectedStored = user.password ?? (
+      user.username.toLowerCase() === 'admin'
+        ? OFFICIAL_DEFAULT_ADMIN_PASSWORD
+        : ''
+    );
+    return verifyPasswordMatch(expectedStored, candidatePassword);
+  }, []);
+
   const validateCredentials = (
     username: string,
     password: string | undefined,
-    isDemo: boolean
+    isDemo = false
   ): { success: boolean; error?: string; user?: AppUser } => {
     const cleanUsername = username.trim().toLowerCase();
     const pool = isDemo ? demoUsers : officialUsers;
@@ -218,17 +223,16 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         : ''
     );
     const providedPassword = password ?? '';
-    if (expectedPassword !== providedPassword) {
+    if (!verifyPasswordMatch(expectedPassword, providedPassword)) {
       return { success: false, error: 'Mật khẩu không chính xác. Vui lòng thử lại!' };
     }
 
     return { success: true, user: foundUser };
   };
 
-  const login = (username: string, password?: string, isDemo?: boolean): { success: boolean; error?: string } => {
-    const targetDemo = isDemo ?? (localStorage.getItem('payroll_is_demo_mode') === 'true');
-    const targetMode: 'official' | 'demo' = targetDemo ? 'demo' : 'official';
-    const check = validateCredentials(username, password, targetDemo);
+  const login = (username: string, password?: string, isDemo = false): { success: boolean; error?: string } => {
+    const targetMode: 'official' | 'demo' = isDemo ? 'demo' : 'official';
+    const check = validateCredentials(username, password, isDemo);
 
     if (!check.success || !check.user) {
       return { success: false, error: check.error || 'Đăng nhập không thành công!' };
@@ -238,6 +242,10 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       ...check.user,
       lastLogin: new Date().toLocaleString('vi-VN', { hour12: false })
     };
+
+    try {
+      localStorage.setItem('payroll_is_demo_mode', isDemo ? 'true' : 'false');
+    } catch (_) {}
 
     setAuthMode(targetMode);
     setCurrentUser(updatedUser);
@@ -283,6 +291,35 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
+  const syncOfficialUsersFromSheet = useCallback((sheetUsers?: AppUser[] | null) => {
+    if (!sheetUsers || sheetUsers.length === 0) {
+      return;
+    }
+    setAuthMode('official');
+    setOfficialUsers(prev => {
+      const prevByUsername = new Map(prev.map(u => [u.username.toLowerCase(), u]));
+      const merged: AppUser[] = sheetUsers.map(su => {
+        const localExisting = prevByUsername.get(su.username.toLowerCase());
+        return {
+          ...su,
+          password: su.password && su.password.trim()
+            ? su.password
+            : (localExisting?.password || (su.username.toLowerCase() === 'admin' ? OFFICIAL_DEFAULT_ADMIN_PASSWORD : '123'))
+        };
+      });
+      // Guarantee an admin account always exists
+      const hasAdmin = merged.some(u => u.role === 'admin' || u.username.toLowerCase() === 'admin');
+      if (!hasAdmin) {
+        const fallbackAdmin = prev.find(u => u.username.toLowerCase() === 'admin') || createNewDatabaseAdminUser()[0];
+        merged.unshift(fallbackAdmin);
+      }
+      try {
+        localStorage.setItem(OFFICIAL_USERS_STORAGE_KEY, JSON.stringify(merged));
+      } catch (_) {}
+      return merged;
+    });
+  }, []);
+
   const switchUser = (userId: string) => {
     const target = users.find(u => u.id === userId);
     if (target) {
@@ -311,18 +348,16 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const deleteUser = (userId: string) => {
     if (currentUser?.id === userId) {
-      alert('Không thể xóa tài khoản đang đăng nhập!');
       return;
     }
     setActiveUsers(prev => prev.filter(u => u.id !== userId));
   };
 
-  // Tính toán quyền hạn (Custom permissions overrides default role rules if specified)
   const custom = currentUser?.customPermissions || {};
 
   const canEditSettings = custom.canEditSettings ?? (currentUserRole === 'admin');
   const canManageUsers = custom.canManageUsers ?? (currentUserRole === 'admin');
-  
+
   const canApprovePayroll = custom.canApprovePayroll ?? (currentUserRole === 'admin' || currentUserRole === 'accountant');
   const canEditPayroll = custom.canEditPayroll ?? (currentUserRole === 'admin' || currentUserRole === 'accountant' || currentUserRole === 'payroll');
   const canViewPayroll = custom.canViewPayroll ?? (currentUserRole !== 'employee');
@@ -350,7 +385,7 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const canSyncGoogleSheets = custom.canSyncGoogleSheets ?? (currentUserRole === 'admin' || currentUserRole === 'accountant');
   const canViewDashboard = custom.canViewDashboard ?? (currentUserRole !== 'employee');
 
-  const roleLabel = 
+  const roleLabel =
     currentUserRole === 'admin' ? 'Quản trị viên (Admin)' :
     currentUserRole === 'accountant' ? 'Kế toán trưởng (Chief Accountant)' :
     currentUserRole === 'payroll' ? 'Kế toán tiền lương (Payroll Officer)' : 'Người lao động (Employee)';
@@ -369,10 +404,12 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isAuthenticated: !!currentUser,
         authMode,
         validateCredentials,
+        verifyUserPassword,
         login,
         logout,
         resetOfficialAdminPassword,
         resetOfficialUsersForNewDatabase,
+        syncOfficialUsersFromSheet,
         switchUser,
         addUser,
         updateUser,

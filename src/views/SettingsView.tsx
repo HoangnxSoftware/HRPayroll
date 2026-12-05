@@ -29,7 +29,11 @@ import {
   FileSpreadsheet,
   AlertOctagon,
   AlertTriangle,
-  RotateCcw
+  RotateCcw,
+  Moon,
+  Sun,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { SystemSettings, GoogleSyncState, Department, Position, Holiday, SalaryCalculationBasis, FixedDaysOffPolicy, TaxBracket, TaxExemptionRules, InsuranceRatePeriod } from '../types';
@@ -38,6 +42,16 @@ import { useAuthRole } from '../context/AuthRoleContext';
 import { EditTaxBracketsModal } from '../components/EditTaxBracketsModal';
 import { EditTaxExemptionModal } from '../components/EditTaxExemptionModal';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { VietnameseDatePicker } from '../components/VietnameseDatePicker';
+import {
+  formatLunarFull,
+  formatLunarShort,
+  getSolar2LunarFromIso,
+  getSuggestedHolidaysForYear,
+  getVietnameseEventsForDate,
+  getWeekdayVN,
+  SuggestedHolidayItem
+} from '../utils/vietnameseLunarCalendar';
 import { fetchSpreadsheetLegalInfo, checkLegalInfoMismatch, SpreadsheetLegalInfo } from '../services/googleSheetsService';
 
 
@@ -321,6 +335,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   const [holidayNotice, setHolidayNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
   const holidayFileInputRef = useRef<HTMLInputElement>(null);
 
+  // Bộ chọn ngày Âm/Dương & Gợi ý ngày nghỉ lễ theo năm dương lịch
+  const [showHolidayDatePicker, setShowHolidayDatePicker] = useState(false);
+  const [suggestionYear, setSuggestionYear] = useState<number>(settings.currentYear || 2026);
+  const [showSuggestionsPanel, setShowSuggestionsPanel] = useState(true);
+  const [suggestionFilterMode, setSuggestionFilterMode] = useState<'all' | 'statutory'>('all');
+  const [selectedSuggestionIds, setSelectedSuggestionIds] = useState<string[]>([]);
+
+  const existingHolidayDateSet = useMemo(
+    () => new Set((formData.holidays || []).map(h => (h.date || '').trim())),
+    [formData.holidays]
+  );
+
+  const newHolLunarInfo = useMemo(() => getSolar2LunarFromIso(newHol.date), [newHol.date]);
+  const newHolWeekday = useMemo(() => getWeekdayVN(newHol.date), [newHol.date]);
+  const newHolVietnamEvents = useMemo(() => getVietnameseEventsForDate(newHol.date), [newHol.date]);
+
+  const yearSuggestedHolidays = useMemo(() => {
+    const all = getSuggestedHolidaysForYear(suggestionYear);
+    if (suggestionFilterMode === 'statutory') {
+      return all.filter(i => i.isStatutory);
+    }
+    return all;
+  }, [suggestionYear, suggestionFilterMode]);
+
+  const statutoryPendingForYear = useMemo(
+    () => getSuggestedHolidaysForYear(suggestionYear).filter(i => i.isStatutory && !existingHolidayDateSet.has(i.date)),
+    [suggestionYear, existingHolidayDateSet]
+  );
+
   const sortedHolidays = useMemo(() => {
     return [...formData.holidays].sort((a, b) => {
       const cmp = (a.date || '').localeCompare(b.date || '');
@@ -329,12 +372,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   }, [formData.holidays, holidaySortOrder]);
 
   const handleAddHoliday = () => {
-    if (!newHol.name || !newHol.date) {
-      alert('Vui lòng nhập Ngày và Tên ngày nghỉ lễ');
+    if (!newHol.name.trim() || !newHol.date) {
+      setHolidayNotice({ type: 'error', message: 'Vui lòng nhập đầy đủ Ngày và Tên ngày nghỉ lễ.' });
       return;
     }
     if (formData.holidays.some(h => (h.date || '').trim() === newHol.date.trim())) {
-      alert(`Ngày nghỉ lễ ${newHol.date} đã tồn tại trong danh sách!`);
+      setHolidayNotice({ type: 'error', message: `Ngày nghỉ lễ ${newHol.date} đã tồn tại trong danh sách!` });
       return;
     }
     const item: Holiday = {
@@ -346,9 +389,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     const updated = { ...formData, holidays: [...formData.holidays, item] };
     setFormData(updated);
     onUpdateSettings(updated);
-    setNewHol({ date: `${formData.currentYear || 2026}-09-02`, name: '', isPaid: true });
+    setNewHol({ date: newHol.date, name: '', isPaid: true });
     setHolidayNotice({ type: 'success', message: `Đã thêm mới ngày lễ "${item.name}" (${item.date})!` });
-    setTimeout(() => setHolidayNotice(null), 3000);
+    setTimeout(() => setHolidayNotice(null), 3500);
+  };
+
+  const handleBatchAddSuggestedHolidays = (itemsToAdd: SuggestedHolidayItem[], labelContext: string) => {
+    if (!canEditSettings) return;
+    const existingSet = new Set(formData.holidays.map(h => (h.date || '').trim()));
+    const freshItems: Holiday[] = [];
+    let skipped = 0;
+
+    itemsToAdd.forEach((sug, idx) => {
+      if (existingSet.has(sug.date)) {
+        skipped += 1;
+      } else {
+        existingSet.add(sug.date);
+        freshItems.push({
+          id: `hol-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          date: sug.date,
+          name: sug.name,
+          isPaid: sug.isPaid
+        });
+      }
+    });
+
+    if (freshItems.length === 0) {
+      setHolidayNotice({
+        type: 'info',
+        message: `${labelContext}: Toàn bộ ${skipped} ngày gợi ý đều đã có trong danh sách hiện tại.`
+      });
+      return;
+    }
+
+    const updated = { ...formData, holidays: [...formData.holidays, ...freshItems] };
+    setFormData(updated);
+    onUpdateSettings(updated);
+    setSelectedSuggestionIds([]);
+    setHolidayNotice({
+      type: 'success',
+      message: `${labelContext}: Đã thêm nhanh ${freshItems.length} ngày nghỉ lễ vào danh sách${skipped > 0 ? ` (bỏ qua ${skipped} ngày đã có)` : ''}!`
+    });
+    setTimeout(() => setHolidayNotice(null), 4000);
   };
 
   const handleDeleteHoliday = (id: string) => {
@@ -776,7 +858,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   const handleSaveEditHoliday = () => {
     if (!editHolData) return;
     if (!editHolData.name.trim() || !editHolData.date.trim()) {
-      alert('Vui lòng nhập Ngày và Tên ngày nghỉ lễ');
+      setHolidayNotice({ type: 'error', message: 'Vui lòng nhập Ngày và Tên ngày nghỉ lễ.' });
       return;
     }
     const updatedHol: Holiday = {
@@ -2564,30 +2646,378 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
           {/* Add Holiday Form */}
           {canEditSettings && (
             <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-3">
-              <span className="font-bold text-slate-900 block">Thêm Ngày Nghỉ Lễ Trong Năm</span>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                <input
-                  type="date"
-                  value={newHol.date}
-                  onChange={e => setNewHol({ ...newHol, date: e.target.value })}
-                  className="px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-900">Thêm Ngày Nghỉ Lễ Trong Năm</span>
+                <button
+                  type="button"
+                  onClick={() => setShowHolidayDatePicker(prev => !prev)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold text-xs border transition-colors cursor-pointer ${
+                    showHolidayDatePicker
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                      : 'bg-white hover:bg-emerald-50 text-emerald-800 border-emerald-300'
+                  }`}
+                  title="Hiển thị bộ chọn ngày có Lịch Âm và ghi chú các ngày sự kiện của Việt Nam"
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>{showHolidayDatePicker ? 'Ẩn Bộ Chọn Ngày (Lịch Âm / Sự Kiện VN)' : 'Hiển Thị Bộ Chọn Ngày (Lịch Âm / Sự Kiện VN)'}</span>
+                  {showHolidayDatePicker ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+                <div className="lg:col-span-3 flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={newHol.date}
+                    onChange={e => setNewHol({ ...newHol, date: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-mono font-semibold text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowHolidayDatePicker(prev => !prev)}
+                    className={`p-2 rounded-lg border shrink-0 transition-colors cursor-pointer ${
+                      showHolidayDatePicker
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : 'bg-white hover:bg-emerald-50 text-emerald-700 border-slate-300'
+                    }`}
+                    title="Mở bộ chọn ngày Âm lịch & Sự kiện Việt Nam"
+                  >
+                    <CalendarDays className="w-4 h-4" />
+                  </button>
+                </div>
+
                 <input
                   type="text"
-                  placeholder="Tên ngày nghỉ (vd: Tết Dương Lịch)"
+                  placeholder="Tên ngày nghỉ (vd: Tết Dương Lịch, Giỗ Tổ Hùng Vương...)"
                   value={newHol.name}
                   onChange={e => setNewHol({ ...newHol, name: e.target.value })}
-                  className="px-3 py-2 border border-slate-300 rounded-lg md:col-span-2 bg-white"
+                  className="px-3 py-2 border border-slate-300 rounded-lg lg:col-span-5 bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 />
+
+                <select
+                  value={newHol.isPaid ? 'true' : 'false'}
+                  onChange={e => setNewHol({ ...newHol, isPaid: e.target.value === 'true' })}
+                  className="px-3 py-2 border border-slate-300 rounded-lg lg:col-span-2 bg-white font-semibold text-slate-800 cursor-pointer"
+                >
+                  <option value="true">Hưởng 100% Lương</option>
+                  <option value="false">Không hưởng lương</option>
+                </select>
+
                 <button
                   type="button"
                   onClick={handleAddHoliday}
-                  className="flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg shadow-xs cursor-pointer transition-colors"
+                  className="lg:col-span-2 flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg shadow-xs cursor-pointer transition-colors"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Thêm Ngày Lễ</span>
                 </button>
               </div>
+
+              {/* Thông tin Âm lịch & Ghi chú sự kiện Việt Nam cho ngày đang chọn */}
+              {newHolLunarInfo && (
+                <div className="p-2.5 bg-white rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 font-bold">
+                      <Sun className="w-3 h-3 text-amber-500" />
+                      <span>{newHolWeekday.label}, {newHol.date}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">
+                      <Moon className="w-3 h-3 text-emerald-600" />
+                      <span>Âm lịch: {formatLunarFull(newHolLunarInfo)}</span>
+                    </span>
+                    {newHolVietnamEvents.map((ev, i) => (
+                      <span
+                        key={`${ev.title}-${i}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold border ${
+                          ev.category === 'statutory'
+                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}
+                        title={ev.description}
+                      >
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>{ev.title}</span>
+                      </span>
+                    ))}
+                  </div>
+
+                  {newHolVietnamEvents.length > 0 && newHol.name.trim() !== newHolVietnamEvents[0].title && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNewHol(prev => ({
+                          ...prev,
+                          name: newHolVietnamEvents[0].title,
+                          isPaid: newHolVietnamEvents[0].defaultPaid ?? prev.isPaid
+                        }))
+                      }
+                      className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-lg font-bold cursor-pointer transition-colors"
+                    >
+                      Điền tên "{newHolVietnamEvents[0].title}"
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Bộ chọn ngày Lịch Âm - Dương & Ghi chú sự kiện Việt Nam */}
+              {showHolidayDatePicker && (
+                <VietnameseDatePicker
+                  selectedDate={newHol.date}
+                  existingHolidayDates={existingHolidayDateSet}
+                  onSelectDate={(isoDate, suggestedEv) => {
+                    setNewHol(prev => ({
+                      ...prev,
+                      date: isoDate,
+                      name: !prev.name.trim() && suggestedEv ? suggestedEv.title : prev.name,
+                      isPaid: !prev.name.trim() && suggestedEv && suggestedEv.defaultPaid !== undefined
+                        ? suggestedEv.defaultPaid
+                        : prev.isPaid
+                    }));
+                  }}
+                  onFillEventName={(eventName, isPaid) => {
+                    setNewHol(prev => ({
+                      ...prev,
+                      name: eventName,
+                      isPaid: isPaid ?? prev.isPaid
+                    }));
+                  }}
+                  onClose={() => setShowHolidayDatePicker(false)}
+                />
+              )}
+            </div>
+          )}
+
+          {/* Gợi ý Ngày Nghỉ Lễ Trong Năm theo từng năm dương lịch để chọn nhanh */}
+          {canEditSettings && (
+            <div className="bg-indigo-50/40 rounded-xl border border-indigo-200 overflow-hidden text-xs">
+              <div className="p-3.5 bg-gradient-to-r from-indigo-50 to-slate-50 border-b border-indigo-200/80 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setShowSuggestionsPanel(prev => !prev)}
+                    className="flex items-center gap-1.5 font-black text-indigo-950 text-sm cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+                    <span>Gợi Ý Ngày Nghỉ Lễ Trong Năm Theo Năm Dương Lịch</span>
+                    {showSuggestionsPanel ? (
+                      <ChevronUp className="w-4 h-4 text-indigo-600" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-indigo-600" />
+                    )}
+                  </button>
+
+                  <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-indigo-200">
+                    <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                    <span className="font-bold text-slate-600">Năm dương lịch:</span>
+                    <select
+                      value={suggestionYear}
+                      onChange={e => {
+                        setSuggestionYear(Number(e.target.value));
+                        setSelectedSuggestionIds([]);
+                      }}
+                      className="font-black text-indigo-900 bg-transparent cursor-pointer focus:outline-none"
+                    >
+                      {getAvailableYears(suggestionYear).map(y => (
+                        <option key={y} value={y}>
+                          Năm {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center bg-white border border-indigo-200 rounded-lg p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setSuggestionFilterMode('all')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                        suggestionFilterMode === 'all'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Tất cả gợi ý
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSuggestionFilterMode('statutory')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold cursor-pointer transition-colors ${
+                        suggestionFilterMode === 'statutory'
+                          ? 'bg-indigo-600 text-white'
+                          : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Chỉ lễ Luật Lao động
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedSuggestionIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const picked = yearSuggestedHolidays.filter(s => selectedSuggestionIds.includes(s.id));
+                        handleBatchAddSuggestedHolidays(picked, `Chọn nhanh năm ${suggestionYear}`);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-xs cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm {selectedSuggestionIds.length} ngày đã chọn</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleBatchAddSuggestedHolidays(
+                        getSuggestedHolidaysForYear(suggestionYear).filter(i => i.isStatutory),
+                        `Nghỉ lễ Luật LĐ năm ${suggestionYear}`
+                      )
+                    }
+                    disabled={statutoryPendingForYear.length === 0}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold shadow-2xs transition-colors ${
+                      statutoryPendingForYear.length > 0
+                        ? 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer'
+                        : 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                    }`}
+                    title="Tự động thêm toàn bộ các ngày nghỉ lễ hưởng nguyên lương theo Điều 112 BLLĐ của năm đang chọn"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>
+                      {statutoryPendingForYear.length > 0
+                        ? `Chọn Nhanh Tất Cả Lễ Luật LĐ ${suggestionYear} (+${statutoryPendingForYear.length})`
+                        : `Đã có đủ lễ Luật LĐ năm ${suggestionYear}`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {showSuggestionsPanel && (
+                <div className="overflow-x-auto bg-white">
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200 text-[11px]">
+                      <tr>
+                        <th className="px-3 py-2.5 w-10 text-center">
+                          <input
+                            type="checkbox"
+                            checked={
+                              yearSuggestedHolidays.some(s => !existingHolidayDateSet.has(s.date)) &&
+                              yearSuggestedHolidays
+                                .filter(s => !existingHolidayDateSet.has(s.date))
+                                .every(s => selectedSuggestionIds.includes(s.id))
+                            }
+                            onChange={e => {
+                              const addable = yearSuggestedHolidays.filter(s => !existingHolidayDateSet.has(s.date));
+                              if (e.target.checked) {
+                                setSelectedSuggestionIds(addable.map(s => s.id));
+                              } else {
+                                setSelectedSuggestionIds([]);
+                              }
+                            }}
+                            className="w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+                            title="Chọn tất cả các ngày gợi ý chưa thêm"
+                          />
+                        </th>
+                        <th className="px-3 py-2.5">Ngày Dương Lịch</th>
+                        <th className="px-3 py-2.5">Ngày Âm Lịch</th>
+                        <th className="px-3 py-2.5">Tên Ngày Nghỉ Lễ / Sự Kiện Việt Nam</th>
+                        <th className="px-3 py-2.5 text-center">Phân Loại</th>
+                        <th className="px-3 py-2.5 text-right">Chọn Nhanh</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {yearSuggestedHolidays.map(sug => {
+                        const alreadyExists = existingHolidayDateSet.has(sug.date);
+                        const isChecked = selectedSuggestionIds.includes(sug.id);
+
+                        return (
+                          <tr
+                            key={sug.id}
+                            className={`transition-colors ${
+                              alreadyExists
+                                ? 'bg-emerald-50/40 text-slate-500'
+                                : isChecked
+                                ? 'bg-indigo-50/60'
+                                : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <td className="px-3 py-2.5 text-center">
+                              <input
+                                type="checkbox"
+                                disabled={alreadyExists}
+                                checked={isChecked}
+                                onChange={e => {
+                                  if (e.target.checked) {
+                                    setSelectedSuggestionIds(prev => [...prev, sug.id]);
+                                  } else {
+                                    setSelectedSuggestionIds(prev => prev.filter(id => id !== sug.id));
+                                  }
+                                }}
+                                className="w-4 h-4 accent-indigo-600 rounded cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                              />
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <div className="font-mono font-bold text-slate-900">{sug.date}</div>
+                              <div className={`text-[10px] font-semibold ${sug.isWeekend ? 'text-amber-700' : 'text-slate-500'}`}>
+                                {sug.weekdayLabel}
+                              </div>
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-emerald-700 font-semibold">
+                              {sug.lunarLabel}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="font-bold text-slate-800">{sug.name}</div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">{sug.note}</div>
+                            </td>
+                            <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                              <span
+                                className={`px-2 py-0.5 rounded-md font-bold text-[10px] ${
+                                  sug.isStatutory
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {sug.isStatutory ? 'Nghỉ lễ Luật LĐ' : 'Tham khảo VN'}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              {alreadyExists ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                                  <Check className="w-3 h-3" />
+                                  <span>Đã có</span>
+                                </span>
+                              ) : (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setNewHol({ date: sug.date, name: sug.name, isPaid: sug.isPaid });
+                                      setShowHolidayDatePicker(true);
+                                    }}
+                                    className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-semibold text-[11px] cursor-pointer transition-colors"
+                                    title="Điền vào ô thêm ngày nghỉ lễ phía trên để xem/sửa trước khi lưu"
+                                  >
+                                    Điền form
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleBatchAddSuggestedHolidays([sug], 'Thêm ngày lễ gợi ý')}
+                                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-md font-bold text-[11px] cursor-pointer transition-colors inline-flex items-center gap-1"
+                                    title="Thêm ngay vào danh sách ngày nghỉ lễ"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>Thêm nhanh</span>
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
@@ -2684,6 +3114,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 ) : (
                   sortedHolidays.map(h => {
                     const isEditing = editingHolId === h.id && editHolData;
+                    const rowLunar = getSolar2LunarFromIso(h.date);
+                    const rowWeekday = getWeekdayVN(h.date);
+                    const rowEvents = getVietnameseEventsForDate(h.date);
                     return (
                       <tr key={h.id} className={isEditing ? "bg-amber-50/60" : "hover:bg-slate-50 transition-colors"}>
                         <td className="px-4 py-3">
@@ -2695,7 +3128,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                               className="px-2.5 py-1.5 border border-amber-300 rounded font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
                             />
                           ) : (
-                            <span className="font-mono font-bold text-slate-900">{h.date}</span>
+                            <div>
+                              <span className="font-mono font-bold text-slate-900">{h.date}</span>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
+                                {rowWeekday.label && (
+                                  <span className={`font-semibold ${rowWeekday.isWeekend ? 'text-amber-700' : 'text-slate-500'}`}>
+                                    {rowWeekday.label}
+                                  </span>
+                                )}
+                                {rowLunar && (
+                                  <span className="font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded font-semibold">
+                                    {formatLunarShort(rowLunar)} ÂL
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           )}
                         </td>
                         <td className="px-4 py-3">
@@ -2707,7 +3154,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                               className="w-full px-2.5 py-1.5 border border-amber-300 rounded font-semibold text-slate-900 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
                             />
                           ) : (
-                            <span className="font-semibold text-slate-800">{h.name}</span>
+                            <div>
+                              <span className="font-semibold text-slate-800">{h.name}</span>
+                              {rowEvents.length > 0 && (
+                                <div className="text-[10px] text-slate-500 mt-0.5">
+                                  Sự kiện VN: {rowEvents.map(ev => ev.title).join(' • ')}
+                                </div>
+                              )}
+                            </div>
                           )}
                         </td>
                         <td className="px-4 py-3 text-center">
