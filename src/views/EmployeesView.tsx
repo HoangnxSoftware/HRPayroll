@@ -29,7 +29,8 @@ import {
   ArrowDown,
   ChevronUp,
   ChevronDown,
-  MoveVertical
+  MoveVertical,
+  ShieldAlert
 } from 'lucide-react';
 import { Employee, Department, Position, SystemSettings, WorkHistoryItem, WorkStatus, SalaryCalculationBasis, InsuranceRecord } from '../types';
 import { formatVND, getEmployeeWorkStatusDetails, syncEmployeeWorkHistory, getEffectiveInsuranceSalaryForPeriod } from '../utils/payrollCalculator';
@@ -47,6 +48,7 @@ interface EmployeesViewProps {
   onAddEmployee: () => void;
   onEditEmployee: (employee: Employee) => void;
   onDeleteEmployee: (id: string) => void;
+  onBatchDeleteEmployees?: (ids: string[]) => void;
   onImportEmployees: (newEmployees: Partial<Employee>[]) => void;
   onUpdateEmployeeSalary?: (employeeId: string, newSalary: number) => void;
   onUpdateEmployee?: (employee: Employee) => void;
@@ -63,13 +65,15 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   onAddEmployee,
   onEditEmployee,
   onDeleteEmployee,
+  onBatchDeleteEmployees,
   onImportEmployees,
   onUpdateEmployeeSalary,
   onUpdateEmployee,
   onUpdateSettings,
   onReorderEmployees
 }) => {
-  const { canEditEmployees, canExportData } = useAuthRole();
+  const { currentUserRole, canEditEmployees, canExportData } = useAuthRole();
+  const isAdmin = currentUserRole === 'admin';
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
@@ -78,6 +82,9 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterDuplicateCccdOnly, setFilterDuplicateCccdOnly] = useState(false);
   const [importNotification, setImportNotification] = useState<string | null>(null);
+  const [batchErrorNotice, setBatchErrorNotice] = useState<string | null>(null);
+  const [isBatchDeleteModalOpen, setIsBatchDeleteModalOpen] = useState(false);
+  const [hasDownloadedEmpBackup, setHasDownloadedEmpBackup] = useState(false);
 
   // In hàng loạt hợp đồng lao động & cam kết thu nhập
   const [isBatchContractsModalOpen, setIsBatchContractsModalOpen] = useState(false);
@@ -512,6 +519,42 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     exportEmployeesToExcel(filteredEmployees, departments, positions);
   };
 
+  const handleOpenBatchDeleteModal = () => {
+    if (!isAdmin) {
+      setBatchErrorNotice('Chỉ tài khoản Admin mới được phép thực hiện chức năng xóa hàng loạt người lao động.');
+      window.setTimeout(() => setBatchErrorNotice(null), 4500);
+      return;
+    }
+    if (selectedEmpIds.size === 0) {
+      setBatchErrorNotice('Vui lòng tích chọn ít nhất 1 người lao động trong danh sách bên dưới trước khi bấm Xóa hàng loạt.');
+      window.setTimeout(() => setBatchErrorNotice(null), 4500);
+      return;
+    }
+    setBatchErrorNotice(null);
+    setHasDownloadedEmpBackup(false);
+    setIsBatchDeleteModalOpen(true);
+  };
+
+  const handleDownloadEmpBackupBeforeDelete = () => {
+    exportEmployeesToExcel(employees, departments, positions);
+    setHasDownloadedEmpBackup(true);
+  };
+
+  const handleConfirmBatchDeleteEmployees = () => {
+    if (!isAdmin || !hasDownloadedEmpBackup || selectedEmpIds.size === 0) return;
+    const idsToDelete = Array.from(selectedEmpIds);
+    if (onBatchDeleteEmployees) {
+      onBatchDeleteEmployees(idsToDelete);
+    } else {
+      idsToDelete.forEach(id => onDeleteEmployee(id));
+    }
+    setSelectedEmpIds(new Set());
+    setIsBatchDeleteModalOpen(false);
+    setHasDownloadedEmpBackup(false);
+    setImportNotification(`Đã xóa hàng loạt thành công ${idsToDelete.length} người lao động và các dữ liệu liên quan!`);
+    window.setTimeout(() => setImportNotification(null), 4500);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -611,6 +654,22 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
               <span>Thêm Nhân Viên</span>
             </button>
           )}
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleOpenBatchDeleteModal}
+              className={`flex items-center gap-1.5 px-3.5 py-2 font-bold text-xs rounded-xl border transition-colors cursor-pointer ${
+                selectedEmpIds.size > 0
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700 shadow-xs'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+              }`}
+              title="Tích chọn nhiều người lao động để xóa hàng loạt (Chỉ dành cho Admin)"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span>Xóa Hàng Loạt{selectedEmpIds.size > 0 ? ` (${selectedEmpIds.size})` : ''}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -618,6 +677,22 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
         <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-semibold flex items-center gap-2 animate-in fade-in">
           <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           <span>{importNotification}</span>
+        </div>
+      )}
+
+      {batchErrorNotice && (
+        <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{batchErrorNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBatchErrorNotice(null)}
+            className="p-1 hover:bg-white/70 rounded-lg cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -815,6 +890,17 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
               <Printer className="w-3.5 h-3.5" />
               <span>In Cả Bộ Hồ Sơ ({selectedEmpIds.size})</span>
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={handleOpenBatchDeleteModal}
+                className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
+                title="Xóa hàng loạt người lao động đã chọn (Chỉ dành cho Admin)"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Xóa Hàng Loạt ({selectedEmpIds.size})</span>
+              </button>
+            )}
             <button
               onClick={() => setSelectedEmpIds(new Set())}
               className="px-2.5 py-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer font-medium"
@@ -1759,6 +1845,115 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
               >
                 <Trash2 className="w-4 h-4" />
                 <span>Xác Nhận Xóa</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Xóa Hàng Loạt Người Lao Động (Chỉ Admin + Bắt buộc tải danh sách hiện tại) */}
+      {isBatchDeleteModalOpen && isAdmin && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-rose-100 text-rose-600 rounded-xl shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Xóa Hàng Loạt Người Lao Động ({selectedEmpIds.size} nhân sự)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Chức năng chỉ dành riêng cho tài khoản Admin • Sẽ đồng thời xóa dữ liệu chấm công, BHXH, ăn ca, NPT & phụ cấp liên quan
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBatchDeleteModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 max-h-40 overflow-y-auto">
+              <div className="font-bold text-slate-700 text-[11px] uppercase tracking-wide mb-1">
+                Danh sách người lao động sẽ bị xóa ({selectedEmpIds.size}):
+              </div>
+              {employees
+                .filter(e => selectedEmpIds.has(e.id))
+                .slice(0, 12)
+                .map(e => (
+                  <div key={e.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-200/70 last:border-b-0">
+                    <span className="font-semibold text-slate-800 truncate">
+                      {e.fullName} <span className="font-mono text-emerald-700">({e.employeeCode})</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-600 shrink-0">
+                      {e.idCardNumber || 'Chưa có CCCD'}
+                    </span>
+                  </div>
+                ))}
+              {selectedEmpIds.size > 12 && (
+                <div className="text-[11px] text-slate-500 italic pt-1">
+                  ... và {selectedEmpIds.size - 12} người lao động khác đã chọn.
+                </div>
+              )}
+            </div>
+
+            {/* Bước 1: Bắt buộc tải danh sách hiện tại */}
+            <div className={`p-3.5 rounded-xl border-2 space-y-2.5 ${
+              hasDownloadedEmpBackup
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}>
+              <div className="font-bold flex items-center gap-2">
+                {hasDownloadedEmpBackup ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                )}
+                <span>Bước 1 (Bắt buộc): Tải danh sách người lao động hiện tại về máy</span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                Để bảo đảm an toàn dữ liệu nhân sự, hệ thống yêu cầu bạn tải xuống file Excel sao lưu toàn bộ danh sách người lao động hiện tại ({employees.length} nhân sự) trước khi mở khóa nút xóa hàng loạt.
+              </p>
+              <button
+                type="button"
+                onClick={handleDownloadEmpBackupBeforeDelete}
+                className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-50 text-slate-900 border border-slate-300 font-bold flex items-center justify-center gap-2 shadow-2xs transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-emerald-600" />
+                <span>
+                  {hasDownloadedEmpBackup
+                    ? 'Đã tải danh sách hiện tại (.xlsx) — Nhấn để tải lại'
+                    : 'Tải Danh Sách Người Lao Động Hiện Tại (.xlsx)'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setIsBatchDeleteModalOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Hủy Bỏ
+              </button>
+              <button
+                type="button"
+                disabled={!hasDownloadedEmpBackup}
+                onClick={handleConfirmBatchDeleteEmployees}
+                className={`px-4 py-2 rounded-xl font-bold flex items-center gap-1.5 transition-all ${
+                  hasDownloadedEmpBackup
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs cursor-pointer'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
+                title={!hasDownloadedEmpBackup ? 'Vui lòng tải danh sách người lao động hiện tại ở Bước 1 trước khi xóa' : ''}
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Xác Nhận Xóa ({selectedEmpIds.size})</span>
               </button>
             </div>
           </div>

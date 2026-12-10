@@ -38,6 +38,7 @@ interface PrintAnnualInsuranceModalProps {
   annualData: AnnualEmployeeInsuranceData[];
   year: number;
   settings: SystemSettings;
+  initialViewMode?: '12_months' | 'salary_12_months' | 'funds_breakdown';
 }
 
 export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps> = ({
@@ -46,8 +47,15 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
   annualData,
   year,
   settings,
+  initialViewMode = '12_months',
 }) => {
-  const [printViewMode, setPrintViewMode] = useState<'12_months' | 'funds_breakdown'>('12_months');
+  const [printViewMode, setPrintViewMode] = useState<'12_months' | 'salary_12_months' | 'funds_breakdown'>(initialViewMode);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setPrintViewMode(initialViewMode);
+    }
+  }, [isOpen, initialViewMode]);
 
   // Tập hợp các số CCCD bị trùng lặp - Phải gọi hook TRƯỚC mọi return để tuân thủ React Rules of Hooks
   const duplicateIdCards = React.useMemo(() => {
@@ -268,10 +276,95 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
       ]
     ];
 
+    // Sheet 1B: Mức lương đóng BHXH 12 tháng
+    const sheetSalaryRows = [
+      [settings.companyName.toUpperCase()],
+      [`Địa chỉ: ${settings.address}`],
+      [`Mã số thuế: ${settings.taxCode} | Điện thoại: ${settings.phoneNumber}`],
+      [],
+      [`BÁO CÁO MỨC LƯƠNG ĐÓNG BẢO HIỂM XÃ HỘI 12 THÁNG NĂM ${year}`],
+      [`Tỷ lệ chuẩn: NLĐ ${empTotalRate}% • Doanh nghiệp ${erTotalRate}% (Tổng ${totalAllRate}%)`],
+      [],
+      [
+        'STT',
+        'Mã NV',
+        'Số CCCD',
+        'Họ và Tên',
+        'Phòng Ban',
+        'T1',
+        'T2',
+        'T3',
+        'T4',
+        'T5',
+        'T6',
+        'T7',
+        'T8',
+        'T9',
+        'T10',
+        'T11',
+        'T12',
+        'Tổng Quỹ Lương Năm',
+        'Tổng NLĐ Đóng',
+        'Tổng DN Đóng',
+        'Tổng Nộp Cả Năm',
+        'Bình Quân / Tháng'
+      ],
+      ...annualData.map((row, idx) => [
+        idx + 1,
+        row.employee.employeeCode,
+        row.employee.idCardNumber || '',
+        row.employee.fullName,
+        row.departmentName,
+        row.monthlySalary[1] || 0,
+        row.monthlySalary[2] || 0,
+        row.monthlySalary[3] || 0,
+        row.monthlySalary[4] || 0,
+        row.monthlySalary[5] || 0,
+        row.monthlySalary[6] || 0,
+        row.monthlySalary[7] || 0,
+        row.monthlySalary[8] || 0,
+        row.monthlySalary[9] || 0,
+        row.monthlySalary[10] || 0,
+        row.monthlySalary[11] || 0,
+        row.monthlySalary[12] || 0,
+        row.totalInsuranceSalaryYear,
+        row.totalEmpYear,
+        row.totalErYear,
+        row.totalContributionYear,
+        row.activeMonthsCount > 0 ? Math.round(row.totalInsuranceSalaryYear / row.activeMonthsCount) : 0
+      ]),
+      [
+        'TỔNG CỘNG TOÀN CÔNG TY',
+        '',
+        '',
+        '',
+        '',
+        monthlySalaryTotals[1] || 0,
+        monthlySalaryTotals[2] || 0,
+        monthlySalaryTotals[3] || 0,
+        monthlySalaryTotals[4] || 0,
+        monthlySalaryTotals[5] || 0,
+        monthlySalaryTotals[6] || 0,
+        monthlySalaryTotals[7] || 0,
+        monthlySalaryTotals[8] || 0,
+        monthlySalaryTotals[9] || 0,
+        monthlySalaryTotals[10] || 0,
+        monthlySalaryTotals[11] || 0,
+        monthlySalaryTotals[12] || 0,
+        grandSalaryAll,
+        grandEmpTotalAll,
+        grandErTotalAll,
+        grandTotalAll,
+        Math.round(grandSalaryAll / 12)
+      ]
+    ];
+
     const wb = XLSX.utils.book_new();
     const ws1 = XLSX.utils.aoa_to_sheet(sheet1Rows);
+    const wsSalary = XLSX.utils.aoa_to_sheet(sheetSalaryRows);
     const ws2 = XLSX.utils.aoa_to_sheet(sheet2Rows);
     XLSX.utils.book_append_sheet(wb, ws1, `BHXH_12_Thang_${year}`);
+    XLSX.utils.book_append_sheet(wb, wsSalary, `Muc_Luong_Dong_12T_${year}`);
     XLSX.utils.book_append_sheet(wb, ws2, `Chi_Tiet_Cac_Quy_${year}`);
     XLSX.writeFile(wb, `Bao_Cao_Trich_Nop_BHXH_Ca_Nam_${year}.xlsx`);
   };
@@ -304,6 +397,17 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
                 }`}
               >
                 12 Tháng Nộp
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrintViewMode('salary_12_months')}
+                className={`px-3 py-1.5 rounded-md transition-all cursor-pointer ${
+                  printViewMode === 'salary_12_months' 
+                    ? 'bg-white text-purple-800 shadow-xs' 
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Mức Lương Đóng 12 Tháng
               </button>
               <button
                 type="button"
@@ -442,8 +546,8 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
               </div>
             </div>
 
-            {/* Table: View Mode 1 - 12 Months Contributions */}
-            {printViewMode === '12_months' && (
+            {/* Table: View Mode 1 - 12 Months Contributions & 12 Months Insurance Salary */}
+            {(printViewMode === '12_months' || printViewMode === 'salary_12_months') && (
               <div className="overflow-x-auto my-2">
                 <table className="w-full border-collapse border border-slate-400 text-center">
                   <thead>
@@ -454,7 +558,9 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
                       <th className="border border-slate-400 p-1 text-left min-w-[120px]" rowSpan={2}>Họ và Tên</th>
                       <th className="border border-slate-400 p-1 text-left min-w-[90px]" rowSpan={2}>Phòng Ban</th>
                       <th className="border border-slate-400 p-1 text-center" colSpan={12}>
-                        Số Tiền Trích Nộp BHXH Từng Tháng Trong Năm {year} (VNĐ)
+                        {printViewMode === 'salary_12_months'
+                          ? `Mức Lương Đóng BHXH Từng Tháng Trong Năm ${year} (VNĐ)`
+                          : `Số Tiền Trích Nộp BHXH Từng Tháng Trong Năm ${year} (VNĐ)`}
                       </th>
                       <th className="border border-slate-400 p-1 min-w-[90px] bg-slate-50" rowSpan={2}>Tổng Quỹ Lương Năm</th>
                       <th className="border border-slate-400 p-1 min-w-[80px] bg-red-50 text-red-950" rowSpan={2}>Tổng NLĐ Đóng</th>
@@ -491,6 +597,7 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
                     ) : (
                       annualData.map((row, idx) => {
                       const isDuplicateCccd = row.employee.idCardNumber ? duplicateIdCards.has(row.employee.idCardNumber.trim()) : false;
+                      const avgMonthlySalary = row.activeMonthsCount > 0 ? Math.round(row.totalInsuranceSalaryYear / row.activeMonthsCount) : 0;
 
                       return (
                         <tr key={row.employee.id} className="hover:bg-slate-50">
@@ -509,7 +616,7 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
 
                           {/* 12 Months */}
                           {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => {
-                            const val = row.monthlyGrandTotal[m];
+                            const val = printViewMode === 'salary_12_months' ? row.monthlySalary[m] : row.monthlyGrandTotal[m];
                             return (
                               <td key={m} className="border border-slate-400 p-1 font-mono text-right text-[10px]">
                                 {val ? formatVND(val) : <span className="text-slate-300">-</span>}
@@ -530,7 +637,7 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
                             {formatVND(row.totalContributionYear)}
                           </td>
                           <td className="border border-slate-400 p-1 font-mono text-right font-semibold text-slate-800">
-                            {formatVND(Math.round(row.avgMonthlyContribution))}
+                            {formatVND(printViewMode === 'salary_12_months' ? avgMonthlySalary : Math.round(row.avgMonthlyContribution))}
                           </td>
                         </tr>
                       );
@@ -541,11 +648,14 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
                       <td colSpan={5} className="border border-slate-400 p-1 text-center uppercase tracking-wide">
                         TỔNG CỘNG TOÀN CÔNG TY
                       </td>
-                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => (
-                        <td key={m} className="border border-slate-400 p-1 font-mono text-right text-[10px]">
-                          {monthlyTotals[m] ? formatVND(monthlyTotals[m]) : '-'}
-                        </td>
-                      ))}
+                      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => {
+                        const mVal = printViewMode === 'salary_12_months' ? monthlySalaryTotals[m] : monthlyTotals[m];
+                        return (
+                          <td key={m} className="border border-slate-400 p-1 font-mono text-right text-[10px]">
+                            {mVal ? formatVND(mVal) : '-'}
+                          </td>
+                        );
+                      })}
                       <td className="border border-slate-400 p-1 font-mono text-right font-black">
                         {formatVND(grandSalaryAll)}
                       </td>
@@ -559,7 +669,7 @@ export const PrintAnnualInsuranceModal: React.FC<PrintAnnualInsuranceModalProps>
                         {formatVND(grandTotalAll)}
                       </td>
                       <td className="border border-slate-400 p-1 font-mono text-right font-bold">
-                        {formatVND(Math.round(grandTotalAll / 12))}
+                        {formatVND(Math.round((printViewMode === 'salary_12_months' ? grandSalaryAll : grandTotalAll) / 12))}
                       </td>
                     </tr>
                   </tbody>

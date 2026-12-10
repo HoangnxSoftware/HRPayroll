@@ -786,6 +786,18 @@ function PayrollAppContent() {
     });
   };
 
+  const handleBatchDeleteEmployees = (ids: string[]) => {
+    if (currentUserRole !== 'admin' || !ids || ids.length === 0) return;
+    const idSet = new Set(ids);
+    ids.forEach(id => deletedIdsRef.current.add(id));
+    setEmployees(prev => prev.filter(e => !idSet.has(e.id)));
+    setTimekeepings(prev => prev.filter(t => !idSet.has(t.employeeId)));
+    setInsurances(prev => prev.filter(i => !idSet.has(i.employeeId)));
+    setMealRegistrations(prev => prev.filter(m => !idSet.has(m.employeeId)));
+    setDependents(prev => prev.filter(d => !idSet.has(d.employeeId)));
+    setSpecialAllowances(prev => prev.filter(a => !idSet.has(a.employeeId)));
+  };
+
   const handleImportEmployees = (imported: Partial<Employee>[]) => {
     const newItems: Employee[] = imported.map((imp, idx) => ({
       id: `emp-${Date.now()}-${idx}`,
@@ -834,6 +846,13 @@ function PayrollAppContent() {
         setDeleteConfirmState(prev => ({ ...prev, isOpen: false }));
       }
     });
+  };
+
+  const handleBatchDeleteDependents = (ids: string[]) => {
+    if (currentUserRole !== 'admin' || !ids || ids.length === 0) return;
+    const idSet = new Set(ids);
+    ids.forEach(id => deletedIdsRef.current.add(id));
+    setDependents(prev => prev.filter(d => !idSet.has(d.id)));
   };
 
   // Insurance update
@@ -1496,6 +1515,7 @@ function PayrollAppContent() {
               onAddEmployee={handleAddEmployeeClick}
               onEditEmployee={handleEditEmployeeClick}
               onDeleteEmployee={handleDeleteEmployee}
+              onBatchDeleteEmployees={handleBatchDeleteEmployees}
               onImportEmployees={handleImportEmployees}
               onUpdateEmployeeSalary={handleUpdateEmployeeSalary}
               onUpdateEmployee={handleSaveEmployee}
@@ -1523,6 +1543,7 @@ function PayrollAppContent() {
               onAddDependent={handleAddDependent}
               onUpdateDependent={handleUpdateDependent}
               onDeleteDependent={handleDeleteDependent}
+              onBatchDeleteDependents={handleBatchDeleteDependents}
               onBatchAddDependents={handleBatchAddDependents}
             />
           )}

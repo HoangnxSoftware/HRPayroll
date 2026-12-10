@@ -877,7 +877,10 @@ export const exportDataToGoogleSheets = async (
     'KPCĐ NSDLĐ (2%)',
     'Tổng Trích NSDLĐ (23.5%)',
     'Tổng Trích Nộp Quỹ BHXH (34%)',
-    'Ghi Chú'
+    'Ghi Chú',
+    'Thời Gian Bắt Đầu Đóng',
+    'Tỷ Lệ Riêng NLĐ (JSON)',
+    'ID Hệ Thống'
   ];
   const insuranceRows = [
     insuranceHeader,
@@ -896,6 +899,19 @@ export const exportDataToGoogleSheets = async (
       const unionEr = Math.round(insSalary * ((data.settings.tradeUnionRateEmployer || 2) / 100));
       const totEr = socEr + heaEr + uneEr + unionEr;
 
+      const hasCustomRates =
+        ins &&
+        (ins.customSocialRate !== undefined ||
+          ins.customHealthRate !== undefined ||
+          ins.customUnempRate !== undefined);
+      const customRatesJson = hasCustomRates
+        ? JSON.stringify({
+            s: ins?.customSocialRate,
+            h: ins?.customHealthRate,
+            u: ins?.customUnempRate
+          })
+        : '';
+
       return [
         emp.employeeCode,
         emp.fullName,
@@ -913,7 +929,10 @@ export const exportDataToGoogleSheets = async (
         String(unionEr),
         String(totEr),
         String(totEmp + totEr),
-        ins?.note || ''
+        ins?.note || '',
+        ins?.startDate || '',
+        customRatesJson,
+        ins?.id || `ins-${emp.id}`
       ];
     })
   ];
@@ -2348,10 +2367,58 @@ export const importFullDataFromGoogleSheets = async (
     console.warn('Lỗi đọc QuaTrinh_GiamTruNPT:', err);
   }
 
+  // Helper chuẩn hóa tháng bắt đầu đóng BHXH về YYYY-MM
+  const normalizeInsuranceStartMonth = (rawVal: unknown): string | undefined => {
+    const str = String(rawVal ?? '').trim();
+    if (!str) return undefined;
+    // Số serial date từ Google Sheets / Excel (nếu có)
+    if (/^\d{4,6}(\.\d+)?$/.test(str)) {
+      const serial = Number(str);
+      if (serial > 20000 && serial < 90000) {
+        const utcDays = Math.floor(serial - 25569);
+        const d = new Date(utcDays * 86400 * 1000);
+        if (!isNaN(d.getTime())) {
+          return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        }
+      }
+    }
+    const ymMatch = str.match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/);
+    if (ymMatch) {
+      return `${ymMatch[1]}-${ymMatch[2].padStart(2, '0')}`;
+    }
+    const myMatch = str.match(/^(\d{1,2})[-/](\d{4})$/);
+    if (myMatch) {
+      return `${myMatch[2]}-${myMatch[1].padStart(2, '0')}`;
+    }
+    const dmyMatch = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+    if (dmyMatch) {
+      return `${dmyMatch[3]}-${dmyMatch[2].padStart(2, '0')}`;
+    }
+    return str;
+  };
+
   // 8. Đọc Bảo Hiểm Xã Hội (BaoHiemXaHoi)
   try {
-    const insRows = await fetchValues('BaoHiemXaHoi!A2:Q500');
-    if (insRows.length > 0) {
+    const rawInsRows = await fetchValues('BaoHiemXaHoi!A1:Z500');
+    if (rawInsRows.length > 0) {
+      const firstRowNorm = rawInsRows[0].map(c => String(c || '').trim().toLowerCase());
+      const hasHeader = firstRowNorm.some(
+        c => c.includes('mã nv') || c.includes('tham gia bhxh') || c.includes('bắt đầu')
+      );
+      const headerRow = hasHeader ? firstRowNorm : [];
+      const insRows = hasHeader ? rawInsRows.slice(1) : rawInsRows;
+
+      const findCol = (keywords: string[], fallbackIdx: number) => {
+        if (headerRow.length === 0) return fallbackIdx;
+        const idx = headerRow.findIndex(h => keywords.some(k => h.includes(k)));
+        return idx >= 0 ? idx : fallbackIdx;
+      };
+
+      const noteColIdx = findCol(['ghi chú'], 16);
+      const startDateColIdx = findCol(['bắt đầu đóng', 'thời gian bắt đầu'], 17);
+      const customRateColIdx = findCol(['tỷ lệ riêng'], 18);
+      const sysIdColIdx = findCol(['id hệ thống'], 19);
+
       result.insurances = insRows
         .filter(r => r && r[0])
         .map((r, idx) => {
@@ -2359,12 +2426,31 @@ export const importFullDataFromGoogleSheets = async (
           const empId = codeToEmpId.get(empCode) || result.employees?.[idx]?.id || '';
           const isPart = !String(r[4] || '').toLowerCase().includes('không');
           const insSalary = Number(String(r[5] || '0').replace(/[^\d.-]/g, '')) || 0;
+          const startDate = normalizeInsuranceStartMonth(r[startDateColIdx]);
+          const customRateRaw = String(r[customRateColIdx] || '').trim();
+          let customSocialRate: number | undefined;
+          let customHealthRate: number | undefined;
+          let customUnempRate: number | undefined;
+          if (customRateRaw.startsWith('{')) {
+            try {
+              const parsed = JSON.parse(customRateRaw);
+              if (typeof parsed.s === 'number') customSocialRate = parsed.s;
+              if (typeof parsed.h === 'number') customHealthRate = parsed.h;
+              if (typeof parsed.u === 'number') customUnempRate = parsed.u;
+            } catch (_) {}
+          }
+          const sysId = String(r[sysIdColIdx] || '').trim();
+
           return {
-            id: `ins-imp-${idx + 1}`,
+            id: sysId || `ins-imp-${idx + 1}`,
             employeeId: empId,
             isParticipating: isPart,
             insuranceSalary: insSalary,
-            note: String(r[16] || '').trim()
+            startDate,
+            customSocialRate,
+            customHealthRate,
+            customUnempRate,
+            note: String(r[noteColIdx] || '').trim()
           };
         });
     }
@@ -2387,10 +2473,12 @@ export const importFullDataFromGoogleSheets = async (
         );
         if (!targetEmp) return;
 
-        const fromMonth = String(r[3] || '').trim();
+        const fromMonth = normalizeInsuranceStartMonth(r[3]) || String(r[3] || '').trim();
         if (!fromMonth) return;
         const toMonthRaw = String(r[4] || '').trim();
-        const toMonth = (toMonthRaw.includes('áp dụng') || toMonthRaw.includes('hiện tại') || toMonthRaw.includes('nay')) ? undefined : toMonthRaw;
+        const toMonth = (toMonthRaw.includes('áp dụng') || toMonthRaw.includes('hiện tại') || toMonthRaw.includes('nay'))
+          ? undefined
+          : (normalizeInsuranceStartMonth(toMonthRaw) || toMonthRaw);
         const salary = Number(String(r[5] || '0').replace(/[^\d.-]/g, '')) || 0;
         const note = String(r[6] || '').trim();
         const id = r[8] ? String(r[8]).trim() : `insh-${targetEmp.id}-${idx}`;
@@ -2411,7 +2499,11 @@ export const importFullDataFromGoogleSheets = async (
 
       result.insurances.forEach(ins => {
         if (insHistMap.has(ins.employeeId)) {
-          ins.history = insHistMap.get(ins.employeeId)!.sort((a, b) => (a.fromMonth || '').localeCompare(b.fromMonth || ''));
+          const sortedHist = insHistMap.get(ins.employeeId)!.sort((a, b) => (a.fromMonth || '').localeCompare(b.fromMonth || ''));
+          ins.history = sortedHist;
+          if (!ins.startDate && sortedHist.length > 0 && sortedHist[0].fromMonth) {
+            ins.startDate = normalizeInsuranceStartMonth(sortedHist[0].fromMonth) || sortedHist[0].fromMonth;
+          }
         }
       });
     }

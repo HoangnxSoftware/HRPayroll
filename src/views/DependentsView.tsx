@@ -28,7 +28,8 @@ import {
   ChevronDown,
   ChevronRight,
   Sparkles,
-  PauseCircle
+  PauseCircle,
+  ShieldAlert
 } from 'lucide-react';
 import {
   Dependent,
@@ -59,6 +60,7 @@ interface DependentsViewProps {
   onAddDependent: (dependent: Dependent) => void;
   onUpdateDependent: (dependent: Dependent) => void;
   onDeleteDependent: (id: string) => void;
+  onBatchDeleteDependents?: (ids: string[]) => void;
   onBatchAddDependents?: (deps: Dependent[]) => void;
 }
 
@@ -69,9 +71,11 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
   onAddDependent,
   onUpdateDependent,
   onDeleteDependent,
+  onBatchDeleteDependents,
   onBatchAddDependents
 }) => {
-  const { canEditEmployees, canExportData } = useAuthRole();
+  const { currentUserRole, canEditEmployees, canExportData } = useAuthRole();
+  const isAdmin = currentUserRole === 'admin';
   const [activeSubTab, setActiveSubTab] = useState<'list' | 'process'>('list');
 
   const currentWorkingYear = settings?.currentYear || new Date().getFullYear();
@@ -242,9 +246,19 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     }).length;
   }, [dependents]);
 
+  const totalMissingIdDependents = useMemo(() => {
+    return dependents.filter(d => !(d.taxCodeOrId || '').trim()).length;
+  }, [dependents]);
+
   // State lọc cảnh báo và sắp xếp Tab 1
   const [filterDuplicateDepOnly, setFilterDuplicateDepOnly] = useState(false);
   const [filterOver18Only, setFilterOver18Only] = useState(false);
+  const [filterMissingIdOnly, setFilterMissingIdOnly] = useState(false);
+
+  // State chọn nhiều người phụ thuộc để xóa hàng loạt (chỉ Admin)
+  const [selectedDepIds, setSelectedDepIds] = useState<Set<string>>(new Set());
+  const [isBatchDeleteModalOpen, setIsBatchDeleteModalOpen] = useState(false);
+  const [hasDownloadedDepBackup, setHasDownloadedDepBackup] = useState(false);
 
   type DependentSortField = 'none' | 'employee' | 'employeeCccd' | 'fullName' | 'taxCodeOrId' | 'birthDate' | 'deductionAmount';
   const [sortField, setSortField] = useState<DependentSortField>('none');
@@ -281,7 +295,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     const isOver18 = age !== null && age >= 18;
     const matchOver18 = !filterOver18Only || isOver18;
 
-    return matchSearch && matchDuplicate && matchOver18;
+    const isMissingId = !cccdClean;
+    const matchMissingId = !filterMissingIdOnly || isMissingId;
+
+    return matchSearch && matchDuplicate && matchOver18 && matchMissingId;
   });
 
   const filteredDependents = useMemo(() => {
@@ -716,6 +733,68 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     XLSX.writeFile(wb, `Danh_Sach_Nguoi_Phu_Thuoc_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
+  const toggleSelectDependent = (id: string) => {
+    if (!isAdmin) return;
+    setSelectedDepIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allFilteredSelected =
+    filteredDependents.length > 0 && filteredDependents.every(d => selectedDepIds.has(d.id));
+
+  const toggleSelectAllFilteredDependents = () => {
+    if (!isAdmin) return;
+    if (allFilteredSelected) {
+      setSelectedDepIds(prev => {
+        const next = new Set(prev);
+        filteredDependents.forEach(d => next.delete(d.id));
+        return next;
+      });
+    } else {
+      setSelectedDepIds(prev => {
+        const next = new Set(prev);
+        filteredDependents.forEach(d => next.add(d.id));
+        return next;
+      });
+    }
+  };
+
+  const handleOpenBatchDeleteModal = () => {
+    if (!isAdmin) {
+      showTempNotice('error', 'Chỉ tài khoản Admin mới được phép thực hiện chức năng xóa hàng loạt người phụ thuộc.');
+      return;
+    }
+    if (selectedDepIds.size === 0) {
+      showTempNotice('error', 'Vui lòng tích chọn ít nhất 1 người phụ thuộc trong danh sách để xóa hàng loạt.');
+      return;
+    }
+    setHasDownloadedDepBackup(false);
+    setIsBatchDeleteModalOpen(true);
+  };
+
+  const handleDownloadBackupBeforeDeleteDeps = () => {
+    handleExportExcel();
+    setHasDownloadedDepBackup(true);
+  };
+
+  const handleConfirmBatchDeleteDependents = () => {
+    if (!isAdmin || !hasDownloadedDepBackup || selectedDepIds.size === 0) return;
+    const idsToDelete = Array.from(selectedDepIds);
+    if (onBatchDeleteDependents) {
+      onBatchDeleteDependents(idsToDelete);
+    } else {
+      idsToDelete.forEach(id => onDeleteDependent(id));
+    }
+    setSelectedDepIds(new Set());
+    setIsBatchDeleteModalOpen(false);
+    setHasDownloadedDepBackup(false);
+    showTempNotice('success', `Đã xóa hàng loạt thành công ${idsToDelete.length} hồ sơ người phụ thuộc.`);
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1073,8 +1152,59 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                   <span>Đăng Ký Người Phụ Thuộc</span>
                 </button>
               )}
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={handleOpenBatchDeleteModal}
+                  className={`flex items-center gap-1.5 px-3.5 py-2 font-bold text-xs rounded-xl border transition-colors cursor-pointer ${
+                    selectedDepIds.size > 0
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700 shadow-xs'
+                      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                  }`}
+                  title="Tích chọn nhiều người phụ thuộc để xóa hàng loạt (Chỉ dành cho Admin)"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Xóa Hàng Loạt{selectedDepIds.size > 0 ? ` (${selectedDepIds.size})` : ''}</span>
+                </button>
+              )}
             </div>
           </div>
+
+          {/* Cảnh báo Người phụ thuộc thiếu thông tin CCCD / Mã số NPT */}
+          {totalMissingIdDependents > 0 && (
+            <div className="p-4 bg-rose-50 border-2 border-rose-300 rounded-2xl flex flex-wrap items-center justify-between gap-3 text-xs text-rose-950 shadow-2xs">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-rose-600 text-white rounded-xl shadow-xs shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-rose-900 flex items-center gap-2 flex-wrap">
+                    <span>Cảnh báo: Có {totalMissingIdDependents} người phụ thuộc chưa có thông tin CCCD / Mã số NPT!</span>
+                    <span className="px-2 py-0.5 bg-rose-200 text-rose-900 font-bold rounded-full text-[11px] border border-rose-300">
+                      Cần bổ sung để quyết toán Thuế TNCN
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-rose-700 mt-0.5">
+                    Theo quy định quyết toán Thuế TNCN, hồ sơ người phụ thuộc bắt buộc phải có Số định danh cá nhân / CCCD hoặc Mã số NPT hợp lệ để được giảm trừ gia cảnh.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setFilterMissingIdOnly(!filterMissingIdOnly)}
+                className={`px-3.5 py-2 rounded-xl font-bold transition-all cursor-pointer text-xs flex items-center gap-1.5 shadow-2xs ${
+                  filterMissingIdOnly
+                    ? 'bg-rose-700 text-white hover:bg-rose-800'
+                    : 'bg-white hover:bg-rose-100 text-rose-800 border border-rose-300'
+                }`}
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>{filterMissingIdOnly ? 'Xem tất cả người phụ thuộc' : `Chỉ xem ${totalMissingIdDependents} NPT thiếu CCCD/Mã số`}</span>
+              </button>
+            </div>
+          )}
 
           {/* Search, Sort & Warning Filters */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs text-xs space-y-3">
@@ -1121,6 +1251,22 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setFilterMissingIdOnly(!filterMissingIdOnly)}
+                  className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-colors cursor-pointer border text-xs ${
+                    filterMissingIdOnly
+                      ? 'bg-rose-600 text-white border-rose-700 shadow-2xs'
+                      : totalMissingIdDependents > 0
+                        ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                  }`}
+                  title="Lọc nhanh người phụ thuộc chưa có thông tin CCCD hoặc Mã số NPT"
+                >
+                  <AlertTriangle className={`w-3.5 h-3.5 ${filterMissingIdOnly ? 'text-white' : totalMissingIdDependents > 0 ? 'text-rose-600' : 'text-slate-400'}`} />
+                  <span>Thiếu CCCD/Mã NPT {totalMissingIdDependents > 0 ? `(${totalMissingIdDependents})` : ''}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setFilterDuplicateDepOnly(!filterDuplicateDepOnly)}
                   className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-colors cursor-pointer border text-xs ${
                     filterDuplicateDepOnly
@@ -1153,7 +1299,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
               </div>
             </div>
 
-            {(filterDuplicateDepOnly || filterOver18Only || searchTerm) && (
+            {(filterMissingIdOnly || filterDuplicateDepOnly || filterOver18Only || searchTerm) && (
               <div className="flex items-center justify-between p-2 bg-slate-50 rounded-lg text-[11px] text-slate-600">
                 <span>
                   Đang lọc hiển thị <strong>{filteredDependents.length}</strong> / {dependents.length} người phụ thuộc.
@@ -1161,6 +1307,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                 <button
                   onClick={() => {
                     setSearchTerm('');
+                    setFilterMissingIdOnly(false);
                     setFilterDuplicateDepOnly(false);
                     setFilterOver18Only(false);
                   }}
@@ -1172,12 +1319,56 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
             )}
           </div>
 
+          {/* Thanh tác vụ chọn hàng loạt xóa NPT (Chỉ Admin) */}
+          {isAdmin && selectedDepIds.size > 0 && (
+            <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-rose-950 shadow-xs animate-in fade-in">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-rose-600 shrink-0" />
+                <span className="font-bold">
+                  Đã tích chọn <strong>{selectedDepIds.size}</strong> người phụ thuộc
+                </span>
+                <span className="text-[11px] text-rose-700">
+                  (Bắt buộc tải danh sách hiện tại về trước khi xóa hàng loạt)
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleOpenBatchDeleteModal}
+                  className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa Hàng Loạt ({selectedDepIds.size})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDepIds(new Set())}
+                  className="px-2.5 py-1.5 text-slate-700 hover:text-slate-900 hover:bg-white/80 rounded-lg transition-colors cursor-pointer font-medium border border-rose-200 bg-white/50"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Table */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200">
                   <tr>
+                    {isAdmin && (
+                      <th className="w-10 px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={allFilteredSelected}
+                          onChange={toggleSelectAllFilteredDependents}
+                          className="rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
+                          title="Chọn tất cả người phụ thuộc đang hiển thị để xóa hàng loạt"
+                        />
+                      </th>
+                    )}
                     <th
                       onClick={() => handleToggleSort('employee')}
                       className="px-4 py-3 cursor-pointer hover:bg-slate-100/80 transition-colors select-none"
@@ -1267,7 +1458,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredDependents.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="px-6 py-8 text-center text-slate-400">
+                      <td colSpan={isAdmin ? 12 : 11} className="px-6 py-8 text-center text-slate-400">
                         Chưa có người phụ thuộc nào được đăng ký.
                       </td>
                     </tr>
@@ -1275,12 +1466,35 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                     filteredDependents.map(dep => {
                       const emp = empMap.get(dep.employeeId);
                       const isDuplicateEmpCccd = emp?.idCardNumber ? duplicateEmpIdCards.has(emp.idCardNumber.trim()) : false;
-                      const isDuplicateDepCccd = dep.taxCodeOrId ? duplicateDepCards.has(dep.taxCodeOrId.trim()) : false;
+                      const cleanDepId = (dep.taxCodeOrId || '').trim();
+                      const isMissingDepId = !cleanDepId;
+                      const isDuplicateDepCccd = cleanDepId ? duplicateDepCards.has(cleanDepId) : false;
+                      const isSelected = selectedDepIds.has(dep.id);
                       const periods = getEffectivePeriodsList(dep);
                       const effNow = getEffectiveDependentDeductionForMonth(dep, currentWorkingMonth, currentWorkingYear, settings);
 
                       return (
-                        <tr key={dep.id} className="hover:bg-slate-50/80 transition-colors">
+                        <tr
+                          key={dep.id}
+                          className={`transition-colors ${
+                            isSelected
+                              ? 'bg-rose-50/70 hover:bg-rose-100/70'
+                              : isMissingDepId
+                                ? 'bg-rose-50/40 hover:bg-rose-50/80 border-l-4 border-l-rose-500'
+                                : 'hover:bg-slate-50/80'
+                          }`}
+                        >
+                          {isAdmin && (
+                            <td className="px-3 py-3.5 text-center">
+                              <input
+                                type="checkbox"
+                                checked={isSelected}
+                                onChange={() => toggleSelectDependent(dep.id)}
+                                className="rounded text-rose-600 focus:ring-rose-500 cursor-pointer"
+                                title="Chọn người phụ thuộc này"
+                              />
+                            </td>
+                          )}
                           <td className="px-4 py-3.5">
                             <div className="font-bold text-slate-900">{emp?.fullName || 'Không rõ'}</div>
                             <div className="font-mono text-[11px] text-emerald-700 font-semibold">{emp?.employeeCode}</div>
@@ -1301,14 +1515,23 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                             {dep.fullName}
                           </td>
                           <td className="px-4 py-3.5 font-mono">
-                            <div className={`font-semibold ${isDuplicateDepCccd ? 'text-red-700 font-black text-[13px]' : 'text-slate-800'}`}>
-                              {dep.taxCodeOrId || '-'}
-                            </div>
-                            {isDuplicateDepCccd && (
-                              <div className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 font-bold text-[10px] whitespace-nowrap shadow-2xs">
-                                <AlertTriangle className="w-3 h-3 text-red-600 shrink-0" />
-                                <span>BÁO TRÙNG CCCD/MST NPT ({duplicateDepCounts.get((dep.taxCodeOrId || '').trim())} hồ sơ)</span>
+                            {isMissingDepId ? (
+                              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 font-sans font-bold text-[10px] whitespace-nowrap shadow-2xs">
+                                <AlertTriangle className="w-3 h-3 text-rose-600 shrink-0" />
+                                <span>Thiếu CCCD / Mã số NPT</span>
                               </div>
+                            ) : (
+                              <>
+                                <div className={`font-semibold ${isDuplicateDepCccd ? 'text-red-700 font-black text-[13px]' : 'text-slate-800'}`}>
+                                  {dep.taxCodeOrId}
+                                </div>
+                                {isDuplicateDepCccd && (
+                                  <div className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 font-bold text-[10px] whitespace-nowrap shadow-2xs">
+                                    <AlertTriangle className="w-3 h-3 text-red-600 shrink-0" />
+                                    <span>BÁO TRÙNG CCCD/MST NPT ({duplicateDepCounts.get(cleanDepId)} hồ sơ)</span>
+                                  </div>
+                                )}
+                              </>
                             )}
                           </td>
                           <td className="px-4 py-3.5">
@@ -2806,6 +3029,118 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL XÓA HÀNG LOẠT NGƯỜI PHỤ THUỘC (CHỈ ADMIN + BẮT BUỘC TẢI DANH SÁCH) ==================== */}
+      {isBatchDeleteModalOpen && isAdmin && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/65 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 text-xs">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-rose-100 text-rose-600 rounded-xl shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Xóa Hàng Loạt Người Phụ Thuộc ({selectedDepIds.size} hồ sơ)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Chức năng chỉ dành riêng cho tài khoản Admin • Không thể hoàn tác sau khi xóa
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBatchDeleteModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-1.5 max-h-40 overflow-y-auto">
+              <div className="font-bold text-slate-700 text-[11px] uppercase tracking-wide mb-1">
+                Danh sách người phụ thuộc sẽ bị xóa ({selectedDepIds.size}):
+              </div>
+              {dependents
+                .filter(d => selectedDepIds.has(d.id))
+                .slice(0, 12)
+                .map(d => {
+                  const emp = empMap.get(d.employeeId);
+                  return (
+                    <div key={d.id} className="flex items-center justify-between gap-2 py-1 border-b border-slate-200/70 last:border-b-0">
+                      <span className="font-semibold text-slate-800 truncate">
+                        {d.fullName} <span className="text-slate-500 font-normal">({emp?.fullName || 'N/A'})</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-600 shrink-0">
+                        {d.taxCodeOrId?.trim() || 'Thiếu CCCD/Mã NPT'}
+                      </span>
+                    </div>
+                  );
+                })}
+              {selectedDepIds.size > 12 && (
+                <div className="text-[11px] text-slate-500 italic pt-1">
+                  ... và {selectedDepIds.size - 12} người phụ thuộc khác đã chọn.
+                </div>
+              )}
+            </div>
+
+            {/* Bước 1: Bắt buộc tải danh sách hiện tại */}
+            <div className={`p-3.5 rounded-xl border-2 space-y-2.5 ${
+              hasDownloadedDepBackup
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}>
+              <div className="font-bold flex items-center gap-2">
+                {hasDownloadedDepBackup ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                )}
+                <span>Bước 1 (Bắt buộc): Tải danh sách người phụ thuộc hiện tại về máy</span>
+              </div>
+              <p className="text-[11px] leading-relaxed">
+                Để tránh mất dữ liệu ngoài ý muốn, hệ thống yêu cầu bạn tải xuống file Excel sao lưu toàn bộ danh sách người phụ thuộc hiện tại ({dependents.length} hồ sơ) trước khi mở khóa nút xóa hàng loạt.
+              </p>
+              <button
+                type="button"
+                onClick={handleDownloadBackupBeforeDeleteDeps}
+                className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-50 text-slate-900 border border-slate-300 font-bold flex items-center justify-center gap-2 shadow-2xs transition-colors cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-emerald-600" />
+                <span>
+                  {hasDownloadedDepBackup
+                    ? 'Đã tải danh sách hiện tại (.xlsx) — Nhấn để tải lại'
+                    : 'Tải Danh Sách Người Phụ Thuộc Hiện Tại (.xlsx)'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setIsBatchDeleteModalOpen(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Hủy Bỏ
+              </button>
+              <button
+                type="button"
+                disabled={!hasDownloadedDepBackup}
+                onClick={handleConfirmBatchDeleteDependents}
+                className={`px-4 py-2 rounded-xl font-bold flex items-center gap-1.5 transition-all ${
+                  hasDownloadedDepBackup
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs cursor-pointer'
+                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                }`}
+                title={!hasDownloadedDepBackup ? 'Vui lòng tải danh sách người phụ thuộc hiện tại ở Bước 1 trước khi xóa' : ''}
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>Xác Nhận Xóa ({selectedDepIds.size})</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

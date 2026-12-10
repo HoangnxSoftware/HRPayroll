@@ -759,6 +759,34 @@ export const exportAnnualInsuranceToExcel = (
     'Bình Quân / Tháng': Math.round(row.avgMonthlyContribution)
   }));
 
+  // Sheet 1B: Mức lương đóng BHXH 12 tháng
+  const sheetSalaryRows = annualData.map((row, idx) => ({
+    'STT': idx + 1,
+    'Mã Nhân Viên': row.employee.employeeCode,
+    'Số CCCD': row.employee.idCardNumber || '',
+    'Họ và Tên': row.employee.fullName,
+    'Phòng Ban': row.departmentName,
+    'Chức Vụ': row.positionName,
+    'Số Tháng Tham Gia': row.activeMonthsCount,
+    'Tháng 1': row.monthlySalary[1] || 0,
+    'Tháng 2': row.monthlySalary[2] || 0,
+    'Tháng 3': row.monthlySalary[3] || 0,
+    'Tháng 4': row.monthlySalary[4] || 0,
+    'Tháng 5': row.monthlySalary[5] || 0,
+    'Tháng 6': row.monthlySalary[6] || 0,
+    'Tháng 7': row.monthlySalary[7] || 0,
+    'Tháng 8': row.monthlySalary[8] || 0,
+    'Tháng 9': row.monthlySalary[9] || 0,
+    'Tháng 10': row.monthlySalary[10] || 0,
+    'Tháng 11': row.monthlySalary[11] || 0,
+    'Tháng 12': row.monthlySalary[12] || 0,
+    'Tổng Quỹ Lương Năm': row.totalInsuranceSalaryYear,
+    'Tổng NLĐ Đóng Cả Năm': row.totalEmpYear,
+    'Tổng DN Đóng Cả Năm': row.totalErYear,
+    [`Tổng Nộp Cả Năm (${grandTotRate}%)`]: row.totalContributionYear,
+    'Bình Quân Lương / Tháng': row.activeMonthsCount > 0 ? Math.round(row.totalInsuranceSalaryYear / row.activeMonthsCount) : 0
+  }));
+
   // Sheet 2: Chi tiết các quỹ BHXH, BHYT, BHTN, KPCĐ
   const sheet2Rows = annualData.map((row, idx) => ({
     'STT': idx + 1,
@@ -782,9 +810,11 @@ export const exportAnnualInsuranceToExcel = (
 
   const wb = XLSX.utils.book_new();
   const ws1 = XLSX.utils.json_to_sheet(sheet1Rows);
+  const wsSalary = XLSX.utils.json_to_sheet(sheetSalaryRows);
   const ws2 = XLSX.utils.json_to_sheet(sheet2Rows);
 
   XLSX.utils.book_append_sheet(wb, ws1, `BHXH_12_Thang_${year}`);
+  XLSX.utils.book_append_sheet(wb, wsSalary, `Muc_Luong_Dong_12T_${year}`);
   XLSX.utils.book_append_sheet(wb, ws2, `Chi_Tiet_Cac_Quy_${year}`);
 
   XLSX.writeFile(wb, `Bao_Cao_Dong_BHXH_Ca_Nam_${year}_${companyName.replace(/\s+/g, '_').slice(0, 20)}.xlsx`);

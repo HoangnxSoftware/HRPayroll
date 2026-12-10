@@ -65,7 +65,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(() => settings.currentMonth || 1);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterDepartment, setFilterDepartment] = useState('all');
-  const [annualViewMode, setAnnualViewMode] = useState<'12_months' | 'funds_breakdown'>('12_months');
+  const [annualViewMode, setAnnualViewMode] = useState<'12_months' | 'salary_12_months' | 'funds_breakdown'>('12_months');
 
   // Sắp xếp bảo hiểm xã hội
   type InsuranceSortField = 'none' | 'employeeCode' | 'idCardNumber' | 'fullName' | 'department' | 'position';
@@ -526,11 +526,12 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
     const isLatest = historyForm.isOngoing || !toMonthVal;
     const newSalary = isLatest ? Number(historyForm.salary) : historyTarget.insurance.insuranceSalary;
 
-    // Tự động thiết lập startDate từ kỳ sớm nhất nếu chưa có hoặc nếu kỳ mới sớm hơn
+    // Tự động thiết lập startDate từ ô Thời gian bắt đầu đóng hoặc từ kỳ sớm nhất nếu chưa có hoặc nếu kỳ mới sớm hơn
+    const baseStartDate = historyStartDate || historyTarget.insurance.startDate;
     const earliestMonth = updatedHistory[0]?.fromMonth;
-    const resolvedStartDate = (!historyTarget.insurance.startDate || (earliestMonth && earliestMonth < historyTarget.insurance.startDate))
+    const resolvedStartDate = (!baseStartDate || (earliestMonth && earliestMonth < baseStartDate))
       ? earliestMonth
-      : historyTarget.insurance.startDate;
+      : baseStartDate;
 
     const updatedIns: InsuranceRecord = {
       ...historyTarget.insurance,
@@ -1518,7 +1519,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             </div>
 
             {/* Mode Switcher */}
-            <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold shrink-0">
+            <div className="flex flex-wrap items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold shrink-0 gap-1">
               <button
                 type="button"
                 onClick={() => setAnnualViewMode('12_months')}
@@ -1530,6 +1531,18 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
               >
                 <Layers className="w-3.5 h-3.5" />
                 <span>12 Tháng Nộp</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAnnualViewMode('salary_12_months')}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+                  annualViewMode === 'salary_12_months'
+                    ? 'bg-white text-purple-900 shadow-xs font-bold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5" />
+                <span>Mức Lương Đóng BHXH 12 Tháng</span>
               </button>
               <button
                 type="button"
@@ -1546,8 +1559,8 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             </div>
           </div>
 
-          {/* Table: View Mode 1 - 12 Months */}
-          {annualViewMode === '12_months' && (
+          {/* Table: View Mode 1 - 12 Months & View Mode 1B - 12 Months Insurance Salary */}
+          {(annualViewMode === '12_months' || annualViewMode === 'salary_12_months') && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-xs text-center border-collapse">
@@ -1558,14 +1571,29 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                       <th className="p-2 border-r border-slate-200 text-center min-w-[95px]" rowSpan={2}>Số CCCD</th>
                       <th className="p-2 border-r border-slate-200 text-left min-w-[130px]" rowSpan={2}>Họ và Tên</th>
                       <th className="p-2 border-r border-slate-200 text-left min-w-[100px]" rowSpan={2}>Phòng Ban</th>
-                      <th className="p-1 border-b border-slate-200 text-center bg-purple-50 text-purple-950 font-bold" colSpan={12}>
-                        Số Tiền Trích Nộp BHXH 12 Tháng Năm {selectedYear} (VNĐ)
+                      <th
+                        className={`p-1 border-b border-slate-200 text-center font-bold ${
+                          annualViewMode === 'salary_12_months'
+                            ? 'bg-emerald-50 text-emerald-950'
+                            : 'bg-purple-50 text-purple-950'
+                        }`}
+                        colSpan={12}
+                      >
+                        {annualViewMode === 'salary_12_months'
+                          ? `Mức Lương Đóng BHXH 12 Tháng Năm ${selectedYear} (VNĐ)`
+                          : `Số Tiền Trích Nộp BHXH 12 Tháng Năm ${selectedYear} (VNĐ)`}
                       </th>
                       <th className="p-2 border-l border-slate-200 min-w-[90px] bg-slate-100" rowSpan={2}>Quỹ Lương Năm</th>
-                      <th className="p-2 border-l border-slate-200 min-w-[85px] bg-red-50 text-red-900" rowSpan={2}>NLĐ Đóng (10.5%)</th>
-                      <th className="p-2 border-l border-slate-200 min-w-[85px] bg-blue-50 text-blue-900" rowSpan={2}>DN Đóng (23.5%)</th>
+                      <th className="p-2 border-l border-slate-200 min-w-[85px] bg-red-50 text-red-900" rowSpan={2}>NLĐ Đóng ({empTotalRate}%)</th>
+                      <th className="p-2 border-l border-slate-200 min-w-[85px] bg-blue-50 text-blue-900" rowSpan={2}>DN Đóng ({erTotalRate}%)</th>
                       <th className="p-2 border-l border-slate-200 min-w-[95px] bg-purple-100 text-purple-950 font-black" rowSpan={2}>Tổng Nộp Cả Năm</th>
-                      <th className="p-2 border-l border-slate-200 min-w-[80px]" rowSpan={2}>Bình Quân / Tháng</th>
+                      <th
+                        className="p-2 border-l border-slate-200 min-w-[80px]"
+                        rowSpan={2}
+                        title={annualViewMode === 'salary_12_months' ? 'Mức lương đóng BHXH bình quân các tháng có tham gia trong năm' : 'Số tiền trích nộp BHXH bình quân các tháng có tham gia trong năm'}
+                      >
+                        Bình Quân / Tháng
+                      </th>
                     </tr>
                     <tr className="bg-slate-100 text-[10px] text-slate-600 font-semibold">
                       <th className="p-1 border-r border-slate-200 min-w-[48px]">T1</th>
@@ -1592,6 +1620,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                     ) : (
                       filteredAnnualData.map((row, idx) => {
                         const isDuplicateCccd = row.employee.idCardNumber ? duplicateIdCards.has(row.employee.idCardNumber.trim()) : false;
+                        const avgMonthlySalary = row.activeMonthsCount > 0 ? Math.round(row.totalInsuranceSalaryYear / row.activeMonthsCount) : 0;
 
                         return (
                           <tr key={row.employee.id} className="hover:bg-slate-50/80 transition-colors">
@@ -1612,11 +1641,16 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                             <td className="p-2 text-left font-bold text-slate-900 border-r border-slate-100">{row.employee.fullName}</td>
                             <td className="p-2 text-left text-slate-600 border-r border-slate-100">{row.departmentName}</td>
 
-                            {/* 12 Months */}
+                            {/* 12 Months: Contribution vs Insurance Salary Base */}
                             {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => {
-                              const val = row.monthlyGrandTotal[m];
+                              const val = annualViewMode === 'salary_12_months' ? row.monthlySalary[m] : row.monthlyGrandTotal[m];
                               return (
-                                <td key={m} className="p-1 font-mono text-right text-[11px] border-r border-slate-100">
+                                <td
+                                  key={m}
+                                  className={`p-1 font-mono text-right text-[11px] border-r border-slate-100 ${
+                                    annualViewMode === 'salary_12_months' && val ? 'text-emerald-900 font-medium' : ''
+                                  }`}
+                                >
                                   {val ? formatVND(val) : <span className="text-slate-300">-</span>}
                                 </td>
                               );
@@ -1635,7 +1669,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                               {formatVND(row.totalContributionYear)}
                             </td>
                             <td className="p-2 font-mono text-right font-semibold text-slate-700">
-                              {formatVND(Math.round(row.avgMonthlyContribution))}
+                              {formatVND(annualViewMode === 'salary_12_months' ? avgMonthlySalary : Math.round(row.avgMonthlyContribution))}
                             </td>
                           </tr>
                         );
@@ -1648,7 +1682,10 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                         TỔNG CỘNG TOÀN CÔNG TY
                       </td>
                       {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => {
-                        const mTotal = filteredAnnualData.reduce((sum, d) => sum + (d.monthlyGrandTotal[m] || 0), 0);
+                        const mTotal = filteredAnnualData.reduce(
+                          (sum, d) => sum + ((annualViewMode === 'salary_12_months' ? d.monthlySalary[m] : d.monthlyGrandTotal[m]) || 0),
+                          0
+                        );
                         return (
                           <td key={m} className="p-1 font-mono text-right text-[11px]">
                             {mTotal ? formatVND(mTotal) : '-'}
@@ -1668,7 +1705,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                         {formatVND(annualGrandTotal)}
                       </td>
                       <td className="p-2 font-mono text-right font-bold">
-                        {formatVND(Math.round(annualGrandTotal / 12))}
+                        {formatVND(Math.round((annualViewMode === 'salary_12_months' ? annualGrandSalary : annualGrandTotal) / 12))}
                       </td>
                     </tr>
                   </tbody>
@@ -2407,6 +2444,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
         annualData={filteredAnnualData.length > 0 ? filteredAnnualData : annualInsuranceData}
         year={selectedYear}
         settings={settings}
+        initialViewMode={annualViewMode}
       />
 
       {/* Confirmation Dialog: Xóa Giai Đoạn Đóng BHXH */}
