@@ -33,12 +33,22 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { Employee, Department, Position, SystemSettings, WorkHistoryItem, WorkStatus, SalaryCalculationBasis, InsuranceRecord } from '../types';
-import { formatVND, getEmployeeWorkStatusDetails, syncEmployeeWorkHistory, getEffectiveInsuranceSalaryForPeriod } from '../utils/payrollCalculator';
+import {
+  formatVND,
+  getEmployeeWorkStatusDetails,
+  syncEmployeeWorkHistory,
+  getEffectiveInsuranceSalaryForPeriod,
+  normalizeToMonthKey,
+  findPeriodOverlaps,
+  findCandidatePeriodOverlaps,
+  PeriodOverlapAnalysis
+} from '../utils/payrollCalculator';
 import { exportEmployeesToExcel, downloadEmployeeTemplate, readEmployeeExcel, ParsedEmployeeImportRow } from '../utils/excelHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintEmployeesModal } from '../components/PrintEmployeesModal';
 import { PrintBatchContractsModal, DocumentType } from '../components/PrintBatchContractsModal';
 import { EmployeeImportPreviewModal } from '../components/EmployeeImportPreviewModal';
+import { PeriodOverlapAlert } from '../components/PeriodOverlapAlert';
 
 interface EmployeesViewProps {
   employees: Employee[];
@@ -240,6 +250,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     note: ''
   });
   const [workHistorySuccessMsg, setWorkHistorySuccessMsg] = useState<string | null>(null);
+  const [workHistoryErrorMsg, setWorkHistoryErrorMsg] = useState<string | null>(null);
+  const [confirmWorkHistoryOverlap, setConfirmWorkHistoryOverlap] = useState(false);
   const [deleteWorkHistoryModal, setDeleteWorkHistoryModal] = useState<{
     isOpen: boolean;
     itemId: string | null;
@@ -251,6 +263,28 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     itemIndex: null,
     periodLabel: ''
   });
+
+  // Phát hiện trùng thời gian trong quá trình làm việc của từng người lao động
+  const employeeWorkHistoryOverlapMap = useMemo(() => {
+    const map = new Map<string, PeriodOverlapAnalysis<WorkHistoryItem>>();
+    employees.forEach(emp => {
+      if (emp.workHistory && emp.workHistory.length >= 2) {
+        const analysis = findPeriodOverlaps(
+          emp.workHistory,
+          h => `${normalizeToMonthKey(h.fromMonth) || h.fromMonth} → ${h.toMonth ? (normalizeToMonthKey(h.toMonth) || h.toMonth) : 'Nay'}`
+        );
+        if (analysis.hasOverlap) {
+          map.set(emp.id, analysis);
+        }
+      }
+    });
+    return map;
+  }, [employees]);
+
+  const employeesWithOverlappingHistory = useMemo(
+    () => employees.filter(e => employeeWorkHistoryOverlapMap.has(e.id)),
+    [employees, employeeWorkHistoryOverlapMap]
+  );
 
   useEffect(() => {
     if (workHistoryTarget) {
@@ -269,8 +303,32 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     return [];
   }, [workHistoryTarget]);
 
+  const workHistoryTableOverlaps = useMemo(
+    () => findPeriodOverlaps(
+      targetHistory,
+      h => `${normalizeToMonthKey(h.fromMonth) || h.fromMonth} → ${h.toMonth ? (normalizeToMonthKey(h.toMonth) || h.toMonth) : 'Nay'}`
+    ),
+    [targetHistory]
+  );
+
+  const workHistoryCandidateOverlaps = useMemo(() => {
+    if (!workHistoryTarget) return { hasOverlap: false, conflicts: [], summaryMessage: '' };
+    return findCandidatePeriodOverlaps(
+      workHistoryTarget.workHistory,
+      {
+        id: workHistoryForm.editingId,
+        fromMonth: workHistoryForm.fromMonth,
+        toMonth: workHistoryForm.toMonth,
+        isOngoing: workHistoryForm.isOngoing
+      },
+      h => `${normalizeToMonthKey(h.fromMonth) || h.fromMonth} → ${h.toMonth ? (normalizeToMonthKey(h.toMonth) || h.toMonth) : 'Nay'}`
+    );
+  }, [workHistoryTarget, workHistoryForm.editingId, workHistoryForm.fromMonth, workHistoryForm.toMonth, workHistoryForm.isOngoing]);
+
   const resetWorkHistoryForm = () => {
     if (!workHistoryTarget) return;
+    setWorkHistoryErrorMsg(null);
+    setConfirmWorkHistoryOverlap(false);
     setWorkHistoryForm({
       editingId: null,
       fromMonth: new Date().toISOString().slice(0, 7),
@@ -291,6 +349,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   const handleOpenWorkHistory = (emp: Employee) => {
     setWorkHistoryTarget(emp);
     setWorkHistorySuccessMsg(null);
+    setWorkHistoryErrorMsg(null);
+    setConfirmWorkHistoryOverlap(false);
     setWorkHistoryForm({
       editingId: null,
       fromMonth: emp.startDate ? emp.startDate.slice(0, 7) : new Date().toISOString().slice(0, 7),
@@ -309,10 +369,12 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   };
 
   const handleEditWorkHistoryItem = (item: WorkHistoryItem) => {
+    setWorkHistoryErrorMsg(null);
+    setConfirmWorkHistoryOverlap(false);
     setWorkHistoryForm({
       editingId: item.id,
-      fromMonth: item.fromMonth ? item.fromMonth.slice(0, 7) : '',
-      toMonth: item.toMonth ? item.toMonth.slice(0, 7) : '',
+      fromMonth: item.fromMonth ? (normalizeToMonthKey(item.fromMonth) || item.fromMonth.slice(0, 7)) : '',
+      toMonth: item.toMonth ? (normalizeToMonthKey(item.toMonth) || item.toMonth.slice(0, 7)) : '',
       isOngoing: !item.toMonth,
       departmentId: item.departmentId,
       positionId: item.positionId,
@@ -327,14 +389,17 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     setWorkHistorySuccessMsg(null);
   };
 
-  const handleSaveWorkHistoryItem = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSaveWorkHistoryItem = () => {
     if (!workHistoryTarget) return;
+    const fromKey = normalizeToMonthKey(workHistoryForm.fromMonth) || workHistoryForm.fromMonth;
+    const toKey = workHistoryForm.isOngoing
+      ? undefined
+      : (normalizeToMonthKey(workHistoryForm.toMonth) || workHistoryForm.toMonth || undefined);
 
     const newItem: WorkHistoryItem = {
       id: workHistoryForm.editingId || `wh-${workHistoryTarget.id}-${Date.now()}`,
-      fromMonth: workHistoryForm.fromMonth,
-      toMonth: workHistoryForm.isOngoing ? undefined : (workHistoryForm.toMonth || undefined),
+      fromMonth: fromKey,
+      toMonth: toKey,
       departmentId: workHistoryForm.departmentId,
       positionId: workHistoryForm.positionId,
       workStatus: workHistoryForm.workStatus,
@@ -388,9 +453,39 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
       onUpdateEmployee(updatedEmp);
     }
 
+    setWorkHistoryErrorMsg(null);
+    setConfirmWorkHistoryOverlap(false);
     setWorkHistorySuccessMsg(workHistoryForm.editingId ? 'Đã cập nhật giai đoạn thành công!' : 'Đã thêm mới giai đoạn công tác thành công!');
     resetWorkHistoryForm();
     setTimeout(() => setWorkHistorySuccessMsg(null), 3000);
+  };
+
+  const handleSaveWorkHistoryItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workHistoryTarget) return;
+
+    const fromKey = normalizeToMonthKey(workHistoryForm.fromMonth);
+    const toKey = workHistoryForm.isOngoing ? '' : normalizeToMonthKey(workHistoryForm.toMonth);
+    if (!fromKey) {
+      setWorkHistoryErrorMsg('Vui lòng chọn tháng bắt đầu hợp lệ.');
+      return;
+    }
+    if (!workHistoryForm.isOngoing && !toKey) {
+      setWorkHistoryErrorMsg('Vui lòng chọn tháng kết thúc hoặc tích chọn "Đang áp dụng đến nay".');
+      return;
+    }
+    if (toKey && toKey < fromKey) {
+      setWorkHistoryErrorMsg('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu.');
+      return;
+    }
+    setWorkHistoryErrorMsg(null);
+
+    if (workHistoryCandidateOverlaps.hasOverlap && !confirmWorkHistoryOverlap) {
+      setConfirmWorkHistoryOverlap(true);
+      return;
+    }
+
+    commitSaveWorkHistoryItem();
   };
 
   const handleRequestDeleteWorkHistoryItem = (item: WorkHistoryItem, index: number) => {
@@ -758,6 +853,18 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* CẢNH BÁO TRÙNG THỜI GIAN QUÁ TRÌNH LÀM VIỆC */}
+      {employeesWithOverlappingHistory.length > 0 && (
+        <PeriodOverlapAlert
+          title={`Cảnh báo: Có ${employeesWithOverlappingHistory.length} người lao động bị trùng thời gian trong Quá trình làm việc`}
+          message="Thời gian giữa các giai đoạn công tác bị trùng lặp có thể làm sai lệch trạng thái chấm công, phòng ban hoặc mức lương áp dụng theo tháng:"
+          details={employeesWithOverlappingHistory.map(e => {
+            const ov = employeeWorkHistoryOverlapMap.get(e.id);
+            return `${e.fullName} (${e.employeeCode}): ${ov?.summaryMessage || 'Có giai đoạn trùng'}`;
+          })}
+        />
       )}
 
       {/* Filter and Search Bar */}
@@ -1268,15 +1375,31 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
 
                       {/* Cột Quá Trình Làm Việc / Lịch Sử Công Tác */}
                       <td className="px-4 py-3.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenWorkHistory(emp)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition-colors cursor-pointer"
-                          title="Xem và quản lý Quá trình làm việc / Lịch sử công tác qua các thời kỳ"
-                        >
-                          <History className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>{(emp.workHistory && emp.workHistory.length > 0) ? `${emp.workHistory.length} giai đoạn` : 'Thiết lập'}</span>
-                        </button>
+                        {(() => {
+                          const workOverlap = employeeWorkHistoryOverlapMap.get(emp.id);
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenWorkHistory(emp)}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                                workOverlap
+                                  ? 'bg-amber-50 text-amber-800 hover:bg-amber-100 border-amber-300'
+                                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-200'
+                              }`}
+                              title={workOverlap ? `Cảnh báo trùng thời gian: ${workOverlap.summaryMessage}` : 'Xem và quản lý Quá trình làm việc / Lịch sử công tác qua các thời kỳ'}
+                            >
+                              {workOverlap ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                              ) : (
+                                <History className="w-3.5 h-3.5 text-emerald-600" />
+                              )}
+                              <span>{(emp.workHistory && emp.workHistory.length > 0) ? `${emp.workHistory.length} giai đoạn` : 'Thiết lập'}</span>
+                              {workOverlap && (
+                                <span className="px-1 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-bold">Trùng</span>
+                              )}
+                            </button>
+                          );
+                        })()}
                       </td>
 
                       <td className="px-4 py-3.5 font-mono text-slate-600">
@@ -1429,6 +1552,16 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                 </div>
               </div>
 
+              {workHistoryTableOverlaps.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian trong Quá trình làm việc"
+                  message="Một số giai đoạn công tác của nhân viên này đang bị trùng khoảng thời gian:"
+                  details={workHistoryTableOverlaps.pairs.map(
+                    p => `${normalizeToMonthKey(p.first.fromMonth) || p.first.fromMonth} → ${p.first.toMonth || 'Nay'} trùng với ${normalizeToMonthKey(p.second.fromMonth) || p.second.fromMonth} → ${p.second.toMonth || 'Nay'} (${p.rangeLabel})`
+                  )}
+                />
+              )}
+
               {/* Card 2: Danh sách các giai đoạn quá trình làm việc */}
               <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
                 <div className="p-3 bg-slate-100/70 border-b border-slate-200 font-bold text-slate-800 flex items-center justify-between">
@@ -1468,11 +1601,22 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                           const isOngoing = !item.toMonth;
                           const depName = depMap.get(item.departmentId) || item.departmentId;
                           const posName = posMap.get(item.positionId) || item.positionId;
+                          const isOverlap = workHistoryTableOverlaps.overlappingIndices.has(idx);
+                          const overlapHints = workHistoryTableOverlaps.conflictMessagesByKey.get(item.id || `idx-${idx}`) || [];
                           return (
-                            <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
+                            <tr key={item.id} className={isOverlap ? 'bg-amber-50/80 hover:bg-amber-100/70 transition-colors' : 'hover:bg-slate-50/80 transition-colors'}>
                               <td className="px-3 py-2.5 text-center text-slate-400 font-mono">{idx + 1}</td>
                               <td className="px-3 py-2.5 font-mono font-bold text-slate-800">
-                                {item.fromMonth} → {item.toMonth || 'Đến nay'}
+                                <div>{item.fromMonth} → {item.toMonth || 'Đến nay'}</div>
+                                {isOverlap && (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 mt-1 px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-sans font-bold"
+                                    title={overlapHints.join(' | ')}
+                                  >
+                                    <AlertTriangle className="w-2.5 h-2.5" />
+                                    <span>Trùng thời gian</span>
+                                  </span>
+                                )}
                               </td>
                               <td className="px-3 py-2.5">
                                 <div className="font-semibold text-slate-900">{posName}</div>
@@ -1598,7 +1742,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                           type="month"
                           required
                           value={workHistoryForm.fromMonth}
-                          onChange={e => setWorkHistoryForm({ ...workHistoryForm, fromMonth: e.target.value })}
+                          onChange={e => {
+                            setWorkHistoryErrorMsg(null);
+                            setConfirmWorkHistoryOverlap(false);
+                            setWorkHistoryForm({ ...workHistoryForm, fromMonth: e.target.value });
+                          }}
                           className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-mono text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                         />
                       </div>
@@ -1611,7 +1759,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                           type="month"
                           disabled={workHistoryForm.isOngoing}
                           value={workHistoryForm.toMonth}
-                          onChange={e => setWorkHistoryForm({ ...workHistoryForm, toMonth: e.target.value })}
+                          onChange={e => {
+                            setWorkHistoryErrorMsg(null);
+                            setConfirmWorkHistoryOverlap(false);
+                            setWorkHistoryForm({ ...workHistoryForm, toMonth: e.target.value });
+                          }}
                           className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
                             workHistoryForm.isOngoing ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white'
                           }`}
@@ -1620,7 +1772,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                           <input
                             type="checkbox"
                             checked={workHistoryForm.isOngoing}
-                            onChange={e => setWorkHistoryForm({ ...workHistoryForm, isOngoing: e.target.checked })}
+                            onChange={e => {
+                              setWorkHistoryErrorMsg(null);
+                              setConfirmWorkHistoryOverlap(false);
+                              setWorkHistoryForm({ ...workHistoryForm, isOngoing: e.target.checked });
+                            }}
                             className="rounded text-emerald-600 cursor-pointer"
                           />
                           <span>Đang áp dụng đến nay</span>
@@ -1753,6 +1909,23 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                       </div>
                     </div>
 
+                    {workHistoryErrorMsg && (
+                      <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-semibold">
+                        {workHistoryErrorMsg}
+                      </div>
+                    )}
+
+                    {workHistoryCandidateOverlaps.hasOverlap && (
+                      <PeriodOverlapAlert
+                        title="Cảnh báo trùng thời gian quá trình làm việc"
+                        message="Giai đoạn đang nhập bị trùng thời gian với giai đoạn đã ghi nhận của nhân viên:"
+                        details={workHistoryCandidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                        showConfirmPrompt={confirmWorkHistoryOverlap}
+                        onConfirmSave={commitSaveWorkHistoryItem}
+                        onCancelConfirm={() => setConfirmWorkHistoryOverlap(false)}
+                      />
+                    )}
+
                     <div className="flex items-center justify-between pt-2 border-t border-slate-200">
                       <span className="text-[11px] text-slate-500 italic">
                         * Quá trình làm việc này sẽ tự động đồng bộ vào Bảng chấm công và Bảng lương của các tháng tương ứng.
@@ -1778,13 +1951,17 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                     <span>Diễn Biến Quá Trình Công Tác & Chức Vụ Theo Dòng Thời Gian</span>
                   </h4>
                   <div className="flex items-center gap-2 overflow-x-auto pb-2">
-                    {targetHistory.map((h, i) => (
+                    {targetHistory.map((h, i) => {
+                      const isOverlap = workHistoryTableOverlaps.overlappingIndices.has(i);
+                      return (
                       <div
                         key={h.id}
                         className={`shrink-0 p-3 rounded-xl border text-xs min-w-[200px] ${
-                          !h.toMonth 
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-medium shadow-xs' 
-                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                          isOverlap
+                            ? 'bg-amber-50 border-amber-300 text-amber-950 font-medium shadow-xs'
+                            : !h.toMonth
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-medium shadow-xs'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
                         }`}
                       >
                         <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
@@ -1814,13 +1991,21 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                         <div className="text-[10px] text-slate-500 truncate mt-0.5">
                           {h.note || (h.transferLocation ? `Đến: ${h.transferLocation}` : 'Quá trình công tác')}
                         </div>
-                        {!h.toMonth && (
-                          <span className="inline-block mt-1 text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded">
-                            Hiện hành
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 flex-wrap mt-1">
+                          {!h.toMonth && (
+                            <span className="inline-block text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded">
+                              Hiện hành
+                            </span>
+                          )}
+                          {isOverlap && (
+                            <span className="inline-block text-[9px] font-bold text-amber-900 bg-amber-200 px-1.5 py-0.2 rounded">
+                              Trùng thời gian
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

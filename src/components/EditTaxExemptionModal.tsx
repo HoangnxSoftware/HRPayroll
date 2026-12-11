@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   X, 
   ShieldCheck, 
@@ -15,7 +15,8 @@ import {
   Calendar
 } from 'lucide-react';
 import { TaxExemptionRules, SystemSettings } from '../types';
-import { DEFAULT_TAX_EXEMPTION_RULES, formatVND } from '../utils/payrollCalculator';
+import { DEFAULT_TAX_EXEMPTION_RULES, formatVND, findCandidatePeriodOverlaps } from '../utils/payrollCalculator';
+import { PeriodOverlapAlert } from './PeriodOverlapAlert';
 
 export interface TaxExemptionPeriodEditPayload {
   id: string | null;
@@ -66,9 +67,12 @@ export const EditTaxExemptionModal: React.FC<EditTaxExemptionModalProps> = ({
     note: periodConfig?.note || ''
   });
 
+  const [confirmOverlapSave, setConfirmOverlapSave] = useState(false);
+
   useEffect(() => {
     if (!isOpen) return;
     setRules(getInitialRules());
+    setConfirmOverlapSave(false);
     if (periodConfig) {
       setPeriodMeta({
         id: periodConfig.id ?? null,
@@ -81,8 +85,40 @@ export const EditTaxExemptionModal: React.FC<EditTaxExemptionModalProps> = ({
     }
   }, [isOpen, periodConfig, settings.taxExemptionRules, settings.currentYear]);
 
+  useEffect(() => {
+    setConfirmOverlapSave(false);
+  }, [periodMeta.fromMonth, periodMeta.toMonth, periodMeta.isOngoing]);
+
+  const candidateOverlaps = useMemo(() => {
+    if (!periodConfig) return null;
+    return findCandidatePeriodOverlaps(
+      settings.taxExemptionPeriods,
+      {
+        id: periodMeta.id,
+        fromMonth: periodMeta.fromMonth,
+        toMonth: periodMeta.toMonth,
+        isOngoing: periodMeta.isOngoing
+      },
+      p => p.name || `${p.fromMonth} → ${p.toMonth || 'Đến nay'}`
+    );
+  }, [periodConfig, settings.taxExemptionPeriods, periodMeta.id, periodMeta.fromMonth, periodMeta.toMonth, periodMeta.isOngoing]);
+
   const handleReset = () => {
     setRules(JSON.parse(JSON.stringify(DEFAULT_TAX_EXEMPTION_RULES)));
+  };
+
+  const commitSavePeriod = () => {
+    if (!periodConfig || !onSavePeriod) return;
+    const toMonthVal = periodMeta.isOngoing ? '' : periodMeta.toMonth;
+    onSavePeriod({
+      id: periodMeta.id,
+      fromMonth: periodMeta.fromMonth,
+      toMonth: toMonthVal,
+      name: periodMeta.name.trim() || `Miễn thuế áp dụng từ ${periodMeta.fromMonth}`,
+      note: periodMeta.note.trim(),
+      rules
+    });
+    onClose();
   };
 
   const handleSave = () => {
@@ -96,15 +132,11 @@ export const EditTaxExemptionModal: React.FC<EditTaxExemptionModalProps> = ({
         alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
         return;
       }
-      onSavePeriod({
-        id: periodMeta.id,
-        fromMonth: periodMeta.fromMonth,
-        toMonth: toMonthVal,
-        name: periodMeta.name.trim() || `Miễn thuế áp dụng từ ${periodMeta.fromMonth}`,
-        note: periodMeta.note.trim(),
-        rules
-      });
-      onClose();
+      if (candidateOverlaps?.hasOverlap && !confirmOverlapSave) {
+        setConfirmOverlapSave(true);
+        return;
+      }
+      commitSavePeriod();
       return;
     }
     onSave(rules);
@@ -196,6 +228,16 @@ export const EditTaxExemptionModal: React.FC<EditTaxExemptionModalProps> = ({
                   className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
                 />
               </div>
+              {candidateOverlaps?.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian quy định miễn thuế TNCN"
+                  message={`Khoảng thời gian đang chọn bị trùng với ${candidateOverlaps.conflicts.length} giai đoạn đã có:`}
+                  details={candidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                  showConfirmPrompt={confirmOverlapSave}
+                  onConfirmSave={commitSavePeriod}
+                  onCancelConfirm={() => setConfirmOverlapSave(false)}
+                />
+              )}
             </div>
           )}
           

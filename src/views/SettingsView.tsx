@@ -65,12 +65,15 @@ import {
   getFamilyDeductionsForMonth,
   getTaxBracketsForMonth,
   getTaxWithholdingForMonth,
-  getTaxExemptionRulesForMonth
+  getTaxExemptionRulesForMonth,
+  findPeriodOverlaps,
+  findCandidatePeriodOverlaps
 } from '../utils/payrollCalculator';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { EditTaxBracketsModal, TaxBracketPeriodEditPayload } from '../components/EditTaxBracketsModal';
 import { EditTaxExemptionModal, TaxExemptionPeriodEditPayload } from '../components/EditTaxExemptionModal';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { PeriodOverlapAlert } from '../components/PeriodOverlapAlert';
 import { VietnameseDatePicker } from '../components/VietnameseDatePicker';
 import {
   formatLunarFull,
@@ -297,6 +300,109 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   // Payload sửa Biểu thuế lũy tiến & Quy tắc miễn thuế theo giai đoạn thời gian
   const [editingTaxBracketPeriod, setEditingTaxBracketPeriod] = useState<TaxBracketPeriodEditPayload | null>(null);
   const [editingTaxExemptionPeriod, setEditingTaxExemptionPeriod] = useState<TaxExemptionPeriodEditPayload | null>(null);
+
+  // Xác nhận & cảnh báo trùng thời gian giữa các giai đoạn trong modal cài đặt
+  const [confirmOverlapModalKey, setConfirmOverlapModalKey] = useState<'ot' | 'family' | 'withholding' | 'insurance' | null>(null);
+  const [periodModalError, setPeriodModalError] = useState<string | null>(null);
+
+  // Phân tích trùng thời gian cho toàn bộ 6 bảng cấu hình theo giai đoạn
+  const otOverlaps = useMemo(
+    () => findPeriodOverlaps(formData.otRatePeriods, p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`),
+    [formData.otRatePeriods]
+  );
+  const familyDedOverlaps = useMemo(
+    () => findPeriodOverlaps(formData.familyDeductionPeriods, p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`),
+    [formData.familyDeductionPeriods]
+  );
+  const taxBracketOverlaps = useMemo(
+    () => findPeriodOverlaps(formData.taxBracketPeriods, p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`),
+    [formData.taxBracketPeriods]
+  );
+  const taxWithholdingOverlaps = useMemo(
+    () => findPeriodOverlaps(formData.taxWithholdingPeriods, p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`),
+    [formData.taxWithholdingPeriods]
+  );
+  const taxExemptionOverlaps = useMemo(
+    () => findPeriodOverlaps(formData.taxExemptionPeriods, p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`),
+    [formData.taxExemptionPeriods]
+  );
+  const insuranceRateOverlaps = useMemo(
+    () => findPeriodOverlaps(formData.insuranceRatePeriods, p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`),
+    [formData.insuranceRatePeriods]
+  );
+
+  const payrollOverlapSections = useMemo(() => {
+    const sections: string[] = [];
+    if (otOverlaps.hasOverlap) sections.push('Hệ số OT theo thời điểm');
+    if (familyDedOverlaps.hasOverlap) sections.push('Mức giảm trừ gia cảnh theo thời điểm');
+    if (taxBracketOverlaps.hasOverlap) sections.push('Biểu thuế lũy tiến theo thời điểm');
+    if (taxWithholdingOverlaps.hasOverlap) sections.push('Khấu trừ % thuế tại nguồn theo thời điểm');
+    if (taxExemptionOverlaps.hasOverlap) sections.push('Thu nhập miễn thuế TNCN theo thời điểm');
+    return sections;
+  }, [
+    otOverlaps.hasOverlap,
+    familyDedOverlaps.hasOverlap,
+    taxBracketOverlaps.hasOverlap,
+    taxWithholdingOverlaps.hasOverlap,
+    taxExemptionOverlaps.hasOverlap
+  ]);
+
+  // Kiểm tra trùng thời gian trực tiếp khi đang nhập trong 4 modal inline
+  const otCandidateOverlaps = useMemo(() => {
+    if (!otPeriodModal?.isOpen) return { hasOverlap: false, conflicts: [], summaryMessage: '' };
+    return findCandidatePeriodOverlaps(
+      formData.otRatePeriods,
+      {
+        id: otPeriodModal.id,
+        fromMonth: otPeriodModal.fromMonth,
+        toMonth: otPeriodModal.toMonth,
+        isOngoing: otPeriodModal.isOngoing
+      },
+      p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`
+    );
+  }, [formData.otRatePeriods, otPeriodModal]);
+
+  const familyDedCandidateOverlaps = useMemo(() => {
+    if (!familyDedPeriodModal?.isOpen) return { hasOverlap: false, conflicts: [], summaryMessage: '' };
+    return findCandidatePeriodOverlaps(
+      formData.familyDeductionPeriods,
+      {
+        id: familyDedPeriodModal.id,
+        fromMonth: familyDedPeriodModal.fromMonth,
+        toMonth: familyDedPeriodModal.toMonth,
+        isOngoing: familyDedPeriodModal.isOngoing
+      },
+      p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`
+    );
+  }, [formData.familyDeductionPeriods, familyDedPeriodModal]);
+
+  const taxWithholdingCandidateOverlaps = useMemo(() => {
+    if (!taxWithholdingPeriodModal?.isOpen) return { hasOverlap: false, conflicts: [], summaryMessage: '' };
+    return findCandidatePeriodOverlaps(
+      formData.taxWithholdingPeriods,
+      {
+        id: taxWithholdingPeriodModal.id,
+        fromMonth: taxWithholdingPeriodModal.fromMonth,
+        toMonth: taxWithholdingPeriodModal.toMonth,
+        isOngoing: taxWithholdingPeriodModal.isOngoing
+      },
+      p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`
+    );
+  }, [formData.taxWithholdingPeriods, taxWithholdingPeriodModal]);
+
+  const insuranceCandidateOverlaps = useMemo(() => {
+    if (!isInsurancePeriodModalOpen) return { hasOverlap: false, conflicts: [], summaryMessage: '' };
+    return findCandidatePeriodOverlaps(
+      formData.insuranceRatePeriods,
+      {
+        id: periodForm.id,
+        fromMonth: periodForm.fromMonth,
+        toMonth: periodForm.toMonth,
+        isOngoing: periodForm.isOngoing
+      },
+      p => p.name || `${p.fromMonth} → ${p.toMonth || 'Nay'}`
+    );
+  }, [formData.insuranceRatePeriods, isInsurancePeriodModalOpen, periodForm.id, periodForm.fromMonth, periodForm.toMonth, periodForm.isOngoing]);
 
   // Hàm lưu cấu hình hệ thống
   const executeSave = (dataToSave: SystemSettings, isAuto = false) => {
@@ -817,6 +923,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   // Handlers: Quản lý giai đoạn áp dụng tỷ lệ đóng BHXH theo thời gian
   const handleOpenAddPeriod = () => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setPeriodForm({
       id: null,
       fromMonth: `${formData.currentYear || 2026}-01`,
@@ -836,6 +944,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   };
 
   const handleOpenEditPeriod = (period: InsuranceRatePeriod) => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setPeriodForm({
       id: period.id,
       fromMonth: period.fromMonth,
@@ -873,25 +983,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     });
   };
 
-  const handleSavePeriod = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSaveInsurancePeriod = () => {
     const normFrom = normalizeToMonthKey(periodForm.fromMonth) || periodForm.fromMonth;
-    if (!normFrom) {
-      alert('Vui lòng chọn tháng bắt đầu áp dụng');
-      return;
-    }
     const rawTo = periodForm.isOngoing ? '' : periodForm.toMonth;
     const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
-    if (normTo && normTo < normFrom) {
-      alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
-      return;
-    }
-
     const currentList = [...(formData.insuranceRatePeriods || [])];
     let updatedList: InsuranceRatePeriod[];
 
     if (periodForm.id) {
-      updatedList = currentList.map(p => 
+      updatedList = currentList.map(p =>
         p.id === periodForm.id
           ? {
               ...p,
@@ -927,7 +1027,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       updatedList = [...currentList, newPeriod];
     }
 
-    // Sắp xếp theo fromMonth giảm dần (giai đoạn mới nhất lên trên)
     updatedList.sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
     const updated = syncEffectivePeriodsToSettings({
@@ -936,7 +1035,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     });
     setFormData(updated);
     onUpdateSettings(updated);
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setIsInsurancePeriodModalOpen(false);
+  };
+
+  const handleSavePeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    const normFrom = normalizeToMonthKey(periodForm.fromMonth) || periodForm.fromMonth;
+    if (!normFrom) {
+      setPeriodModalError('Vui lòng chọn tháng bắt đầu áp dụng');
+      return;
+    }
+    const rawTo = periodForm.isOngoing ? '' : periodForm.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
+      setPeriodModalError('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+      return;
+    }
+    setPeriodModalError(null);
+
+    if (insuranceCandidateOverlaps.hasOverlap && confirmOverlapModalKey !== 'insurance') {
+      setConfirmOverlapModalKey('insurance');
+      return;
+    }
+    commitSaveInsurancePeriod();
   };
 
   // --- CRUD Handlers cho 5 nhóm cấu hình theo từng thời điểm trong Lương & Thuế ---
@@ -944,6 +1067,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   // 1. OT Rate Periods
   const handleOpenAddOtPeriod = () => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setOtPeriodModal({
       isOpen: true,
       id: null,
@@ -960,6 +1085,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   };
 
   const handleOpenEditOtPeriod = (period: OvertimeRatePeriod) => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setOtPeriodModal({
       isOpen: true,
       id: period.id,
@@ -975,20 +1102,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     });
   };
 
-  const handleSaveOtPeriod = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSaveOtPeriod = () => {
     if (!otPeriodModal) return;
     const normFrom = normalizeToMonthKey(otPeriodModal.fromMonth) || otPeriodModal.fromMonth;
-    if (!normFrom) {
-      alert('Vui lòng chọn tháng bắt đầu áp dụng');
-      return;
-    }
     const rawTo = otPeriodModal.isOngoing ? '' : otPeriodModal.toMonth;
     const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
-    if (normTo && normTo < normFrom) {
-      alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
-      return;
-    }
 
     const item: OvertimeRatePeriod = {
       id: otPeriodModal.id || `otp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1011,7 +1129,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     const updated = syncEffectivePeriodsToSettings({ ...formData, otRatePeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setOtPeriodModal(null);
+  };
+
+  const handleSaveOtPeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otPeriodModal) return;
+    const normFrom = normalizeToMonthKey(otPeriodModal.fromMonth) || otPeriodModal.fromMonth;
+    if (!normFrom) {
+      setPeriodModalError('Vui lòng chọn tháng bắt đầu áp dụng');
+      return;
+    }
+    const rawTo = otPeriodModal.isOngoing ? '' : otPeriodModal.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
+      setPeriodModalError('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+      return;
+    }
+    setPeriodModalError(null);
+
+    if (otCandidateOverlaps.hasOverlap && confirmOverlapModalKey !== 'ot') {
+      setConfirmOverlapModalKey('ot');
+      return;
+    }
+    commitSaveOtPeriod();
   };
 
   const handleDeleteOtPeriod = (id: string) => {
@@ -1034,6 +1177,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   // 2. Family Deduction Periods
   const handleOpenAddFamilyDedPeriod = () => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setFamilyDedPeriodModal({
       isOpen: true,
       id: null,
@@ -1049,6 +1194,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   };
 
   const handleOpenEditFamilyDedPeriod = (period: FamilyDeductionPeriod) => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setFamilyDedPeriodModal({
       isOpen: true,
       id: period.id,
@@ -1063,20 +1210,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     });
   };
 
-  const handleSaveFamilyDedPeriod = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSaveFamilyDedPeriod = () => {
     if (!familyDedPeriodModal) return;
     const normFrom = normalizeToMonthKey(familyDedPeriodModal.fromMonth) || familyDedPeriodModal.fromMonth;
-    if (!normFrom) {
-      alert('Vui lòng chọn tháng bắt đầu áp dụng');
-      return;
-    }
     const rawTo = familyDedPeriodModal.isOngoing ? '' : familyDedPeriodModal.toMonth;
     const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
-    if (normTo && normTo < normFrom) {
-      alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
-      return;
-    }
 
     const item: FamilyDeductionPeriod = {
       id: familyDedPeriodModal.id || `fdp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1098,7 +1236,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     const updated = syncEffectivePeriodsToSettings({ ...formData, familyDeductionPeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setFamilyDedPeriodModal(null);
+  };
+
+  const handleSaveFamilyDedPeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!familyDedPeriodModal) return;
+    const normFrom = normalizeToMonthKey(familyDedPeriodModal.fromMonth) || familyDedPeriodModal.fromMonth;
+    if (!normFrom) {
+      setPeriodModalError('Vui lòng chọn tháng bắt đầu áp dụng');
+      return;
+    }
+    const rawTo = familyDedPeriodModal.isOngoing ? '' : familyDedPeriodModal.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
+      setPeriodModalError('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+      return;
+    }
+    setPeriodModalError(null);
+
+    if (familyDedCandidateOverlaps.hasOverlap && confirmOverlapModalKey !== 'family') {
+      setConfirmOverlapModalKey('family');
+      return;
+    }
+    commitSaveFamilyDedPeriod();
   };
 
   const handleDeleteFamilyDedPeriod = (id: string) => {
@@ -1192,6 +1355,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   // 4. Tax Withholding Periods
   const handleOpenAddTaxWithholdingPeriod = () => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setTaxWithholdingPeriodModal({
       isOpen: true,
       id: null,
@@ -1207,6 +1372,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   };
 
   const handleOpenEditTaxWithholdingPeriod = (period: TaxWithholdingPeriod) => {
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setTaxWithholdingPeriodModal({
       isOpen: true,
       id: period.id,
@@ -1221,20 +1388,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     });
   };
 
-  const handleSaveTaxWithholdingPeriod = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSaveTaxWithholdingPeriod = () => {
     if (!taxWithholdingPeriodModal) return;
     const normFrom = normalizeToMonthKey(taxWithholdingPeriodModal.fromMonth) || taxWithholdingPeriodModal.fromMonth;
-    if (!normFrom) {
-      alert('Vui lòng chọn tháng bắt đầu áp dụng');
-      return;
-    }
     const rawTo = taxWithholdingPeriodModal.isOngoing ? '' : taxWithholdingPeriodModal.toMonth;
     const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
-    if (normTo && normTo < normFrom) {
-      alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
-      return;
-    }
 
     const item: TaxWithholdingPeriod = {
       id: taxWithholdingPeriodModal.id || `twp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1256,7 +1414,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     const updated = syncEffectivePeriodsToSettings({ ...formData, taxWithholdingPeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
+    setConfirmOverlapModalKey(null);
+    setPeriodModalError(null);
     setTaxWithholdingPeriodModal(null);
+  };
+
+  const handleSaveTaxWithholdingPeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!taxWithholdingPeriodModal) return;
+    const normFrom = normalizeToMonthKey(taxWithholdingPeriodModal.fromMonth) || taxWithholdingPeriodModal.fromMonth;
+    if (!normFrom) {
+      setPeriodModalError('Vui lòng chọn tháng bắt đầu áp dụng');
+      return;
+    }
+    const rawTo = taxWithholdingPeriodModal.isOngoing ? '' : taxWithholdingPeriodModal.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
+      setPeriodModalError('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+      return;
+    }
+    setPeriodModalError(null);
+
+    if (taxWithholdingCandidateOverlaps.hasOverlap && confirmOverlapModalKey !== 'withholding') {
+      setConfirmOverlapModalKey('withholding');
+      return;
+    }
+    commitSaveTaxWithholdingPeriod();
   };
 
   const handleDeleteTaxWithholdingPeriod = (id: string) => {
@@ -1627,19 +1810,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
         </button>
         <button
           onClick={() => setActiveTab('payroll_rules')}
-          className={`py-3.5 px-4 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`py-3.5 px-4 border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
             activeTab === 'payroll_rules' ? 'border-emerald-600 text-emerald-700 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          2. Cơ Sở Tính Lương & Thuế
+          <span>2. Cơ Sở Tính Lương & Thuế</span>
+          {payrollOverlapSections.length > 0 && (
+            <span
+              className="px-1.5 py-0.5 bg-amber-100 text-amber-800 border border-amber-300 rounded-full text-[9px] font-bold flex items-center gap-0.5"
+              title={`Có trùng thời gian tại: ${payrollOverlapSections.join(', ')}`}
+            >
+              <AlertTriangle className="w-2.5 h-2.5" />
+              <span>Trùng</span>
+            </span>
+          )}
         </button>
         <button
           onClick={() => setActiveTab('insurance_rules')}
-          className={`py-3.5 px-4 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+          className={`py-3.5 px-4 border-b-2 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5 ${
             activeTab === 'insurance_rules' ? 'border-emerald-600 text-emerald-700 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          3. Cơ Sở Tính BHXH
+          <span>3. Cơ Sở Tính BHXH</span>
+          {insuranceRateOverlaps.hasOverlap && (
+            <span
+              className="px-1.5 py-0.5 bg-amber-100 text-amber-800 border border-amber-300 rounded-full text-[9px] font-bold flex items-center gap-0.5"
+              title={insuranceRateOverlaps.summaryMessage}
+            >
+              <AlertTriangle className="w-2.5 h-2.5" />
+              <span>Trùng</span>
+            </span>
+          )}
         </button>
         <button
           onClick={() => setActiveTab('departments')}
@@ -1838,6 +2039,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       {/* Tab 2: Payroll Rules */}
       {activeTab === 'payroll_rules' && (
         <div className="bg-white p-6 rounded-b-2xl border border-t-0 border-slate-200 shadow-xs space-y-6">
+          {payrollOverlapSections.length > 0 && (
+            <PeriodOverlapAlert
+              title="Phát hiện trùng thời gian trong cài đặt Cơ sở tính lương & thuế"
+              message={`Có giai đoạn áp dụng bị trùng thời gian tại ${payrollOverlapSections.length} mục cấu hình. Vui lòng kiểm tra các dòng được đánh dấu bên dưới để tránh áp dụng nhầm giai đoạn:`}
+              details={payrollOverlapSections}
+            />
+          )}
           {/* Working basis */}
           <div>
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 mb-4">
@@ -2330,6 +2538,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   </button>
                 )}
               </div>
+              {otOverlaps.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian trong Cấu hình Hệ số OT"
+                  message="Một số giai đoạn hệ số OT đang bị trùng khoảng thời gian áp dụng (Từ tháng → Đến tháng):"
+                  details={otOverlaps.pairs.map(p => `${p.first.name || p.first.fromMonth} ↔ ${p.second.name || p.second.fromMonth}: trùng ${p.rangeLabel}`)}
+                />
+              )}
               <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
                 <table className="w-full text-[11px] text-left border-collapse">
                   <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
@@ -2352,16 +2567,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                         </td>
                       </tr>
                     ) : (
-                      formData.otRatePeriods.map(period => {
+                      formData.otRatePeriods.map((period, idx) => {
                         const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
                         const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                        const isOverlap = otOverlaps.overlappingIndices.has(idx);
+                        const overlapHints = otOverlaps.conflictMessagesByKey.get(period.id || `idx-${idx}`) || [];
                         return (
-                          <tr key={period.id} className="hover:bg-slate-50">
+                          <tr key={period.id} className={isOverlap ? 'bg-amber-50/80 hover:bg-amber-100/70' : 'hover:bg-slate-50'}>
                             <td className="p-2 font-bold text-slate-900">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span>{period.name || 'Giai đoạn OT'}</span>
                                 {isActive && (
                                   <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                )}
+                                {isOverlap && (
+                                  <span
+                                    className="px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-bold flex items-center gap-0.5"
+                                    title={overlapHints.join(' | ')}
+                                  >
+                                    <AlertTriangle className="w-2.5 h-2.5" />
+                                    <span>Trùng thời gian</span>
+                                  </span>
                                 )}
                               </div>
                             </td>
@@ -2467,6 +2693,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   </button>
                 )}
               </div>
+              {familyDedOverlaps.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian trong Cấu hình Mức Giảm Trừ Gia Cảnh"
+                  message="Một số giai đoạn giảm trừ gia cảnh đang bị trùng khoảng thời gian áp dụng:"
+                  details={familyDedOverlaps.pairs.map(p => `${p.first.name || p.first.fromMonth} ↔ ${p.second.name || p.second.fromMonth}: trùng ${p.rangeLabel}`)}
+                />
+              )}
               <div className="overflow-x-auto bg-white rounded-lg border border-teal-200">
                 <table className="w-full text-[11px] text-left border-collapse">
                   <thead className="bg-teal-100/70 text-teal-950 font-bold border-b border-teal-200">
@@ -2488,16 +2721,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                         </td>
                       </tr>
                     ) : (
-                      formData.familyDeductionPeriods.map(period => {
+                      formData.familyDeductionPeriods.map((period, idx) => {
                         const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
                         const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                        const isOverlap = familyDedOverlaps.overlappingIndices.has(idx);
+                        const overlapHints = familyDedOverlaps.conflictMessagesByKey.get(period.id || `idx-${idx}`) || [];
                         return (
-                          <tr key={period.id} className="hover:bg-teal-50/40">
+                          <tr key={period.id} className={isOverlap ? 'bg-amber-50/80 hover:bg-amber-100/70' : 'hover:bg-teal-50/40'}>
                             <td className="p-2 font-bold text-slate-900">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span>{period.name || 'Giai đoạn gia cảnh'}</span>
                                 {isActive && (
                                   <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                )}
+                                {isOverlap && (
+                                  <span
+                                    className="px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-bold flex items-center gap-0.5"
+                                    title={overlapHints.join(' | ')}
+                                  >
+                                    <AlertTriangle className="w-2.5 h-2.5" />
+                                    <span>Trùng thời gian</span>
+                                  </span>
                                 )}
                               </div>
                             </td>
@@ -2583,6 +2827,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     {(formData.taxBracketPeriods?.length || 0)} giai đoạn
                   </span>
                 </div>
+                {taxBracketOverlaps.hasOverlap && (
+                  <PeriodOverlapAlert
+                    title="Cảnh báo trùng thời gian trong Cấu hình Biểu Thuế Lũy Tiến"
+                    message="Một số giai đoạn biểu thuế lũy tiến đang bị trùng khoảng thời gian áp dụng:"
+                    details={taxBracketOverlaps.pairs.map(p => `${p.first.name || p.first.fromMonth} ↔ ${p.second.name || p.second.fromMonth}: trùng ${p.rangeLabel}`)}
+                  />
+                )}
                 <div className="overflow-x-auto bg-white rounded-lg border border-indigo-200">
                   <table className="w-full text-[11px] text-left border-collapse">
                     <thead className="bg-indigo-100/70 text-indigo-950 font-bold border-b border-indigo-200">
@@ -2603,17 +2854,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                           </td>
                         </tr>
                       ) : (
-                        formData.taxBracketPeriods.map(period => {
+                        formData.taxBracketPeriods.map((period, idx) => {
                           const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
                           const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                          const isOverlap = taxBracketOverlaps.overlappingIndices.has(idx);
+                          const overlapHints = taxBracketOverlaps.conflictMessagesByKey.get(period.id || `idx-${idx}`) || [];
                           const ratesSummary = (period.brackets || []).map(b => `${b.rate > 1 ? b.rate : Math.round(b.rate * 100)}%`).join(' → ');
                           return (
-                            <tr key={period.id} className="hover:bg-indigo-50/40">
+                            <tr key={period.id} className={isOverlap ? 'bg-amber-50/80 hover:bg-amber-100/70' : 'hover:bg-indigo-50/40'}>
                               <td className="p-2 font-bold text-slate-900">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span>{period.name || 'Giai đoạn biểu thuế'}</span>
                                   {isActive && (
                                     <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                  )}
+                                  {isOverlap && (
+                                    <span
+                                      className="px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-bold flex items-center gap-0.5"
+                                      title={overlapHints.join(' | ')}
+                                    >
+                                      <AlertTriangle className="w-2.5 h-2.5" />
+                                      <span>Trùng thời gian</span>
+                                    </span>
                                   )}
                                 </div>
                               </td>
@@ -2738,6 +3000,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     {(formData.taxWithholdingPeriods?.length || 0)} giai đoạn
                   </span>
                 </div>
+                {taxWithholdingOverlaps.hasOverlap && (
+                  <PeriodOverlapAlert
+                    title="Cảnh báo trùng thời gian trong Cấu hình Khấu Trừ % Thuế Tại Nguồn"
+                    message="Một số giai đoạn khấu trừ tại nguồn đang bị trùng khoảng thời gian áp dụng:"
+                    details={taxWithholdingOverlaps.pairs.map(p => `${p.first.name || p.first.fromMonth} ↔ ${p.second.name || p.second.fromMonth}: trùng ${p.rangeLabel}`)}
+                  />
+                )}
                 <div className="overflow-x-auto bg-white rounded-lg border border-amber-200">
                   <table className="w-full text-[11px] text-left border-collapse">
                     <thead className="bg-amber-100/70 text-amber-950 font-bold border-b border-amber-200">
@@ -2759,16 +3028,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                           </td>
                         </tr>
                       ) : (
-                        formData.taxWithholdingPeriods.map(period => {
+                        formData.taxWithholdingPeriods.map((period, idx) => {
                           const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
                           const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                          const isOverlap = taxWithholdingOverlaps.overlappingIndices.has(idx);
+                          const overlapHints = taxWithholdingOverlaps.conflictMessagesByKey.get(period.id || `idx-${idx}`) || [];
                           return (
-                            <tr key={period.id} className="hover:bg-amber-50/40">
+                            <tr key={period.id} className={isOverlap ? 'bg-amber-50/80 hover:bg-amber-100/70' : 'hover:bg-amber-50/40'}>
                               <td className="p-2 font-bold text-slate-900">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span>{period.name || 'Giai đoạn khấu trừ'}</span>
                                   {isActive && (
                                     <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                  )}
+                                  {isOverlap && (
+                                    <span
+                                      className="px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-bold flex items-center gap-0.5"
+                                      title={overlapHints.join(' | ')}
+                                    >
+                                      <AlertTriangle className="w-2.5 h-2.5" />
+                                      <span>Trùng thời gian</span>
+                                    </span>
                                   )}
                                 </div>
                               </td>
@@ -2908,6 +3188,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     {(formData.taxExemptionPeriods?.length || 0)} giai đoạn
                   </span>
                 </div>
+                {taxExemptionOverlaps.hasOverlap && (
+                  <PeriodOverlapAlert
+                    title="Cảnh báo trùng thời gian trong Cấu hình Thu Nhập Miễn Thuế TNCN"
+                    message="Một số giai đoạn miễn thuế TNCN đang bị trùng khoảng thời gian áp dụng:"
+                    details={taxExemptionOverlaps.pairs.map(p => `${p.first.name || p.first.fromMonth} ↔ ${p.second.name || p.second.fromMonth}: trùng ${p.rangeLabel}`)}
+                  />
+                )}
                 <div className="overflow-x-auto bg-white rounded-lg border border-emerald-200">
                   <table className="w-full text-[11px] text-left border-collapse">
                     <thead className="bg-emerald-100/70 text-emerald-950 font-bold border-b border-emerald-200">
@@ -2929,17 +3216,28 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                           </td>
                         </tr>
                       ) : (
-                        formData.taxExemptionPeriods.map(period => {
+                        formData.taxExemptionPeriods.map((period, idx) => {
                           const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
                           const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                          const isOverlap = taxExemptionOverlaps.overlappingIndices.has(idx);
+                          const overlapHints = taxExemptionOverlaps.conflictMessagesByKey.get(period.id || `idx-${idx}`) || [];
                           const r = period.rules || DEFAULT_TAX_EXEMPTION_RULES;
                           return (
-                            <tr key={period.id} className="hover:bg-emerald-50/40">
+                            <tr key={period.id} className={isOverlap ? 'bg-amber-50/80 hover:bg-amber-100/70' : 'hover:bg-emerald-50/40'}>
                               <td className="p-2 font-bold text-slate-900">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span>{period.name || 'Giai đoạn miễn thuế'}</span>
                                   {isActive && (
                                     <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                  )}
+                                  {isOverlap && (
+                                    <span
+                                      className="px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-bold flex items-center gap-0.5"
+                                      title={overlapHints.join(' | ')}
+                                    >
+                                      <AlertTriangle className="w-2.5 h-2.5" />
+                                      <span>Trùng thời gian</span>
+                                    </span>
                                   )}
                                 </div>
                               </td>
@@ -2982,6 +3280,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       {/* Tab 3: Insurance Rules (Cơ sở tính BHXH) */}
       {activeTab === 'insurance_rules' && (
         <div className="bg-white p-6 rounded-b-2xl border border-t-0 border-slate-200 shadow-xs space-y-6">
+          {insuranceRateOverlaps.hasOverlap && (
+            <PeriodOverlapAlert
+              title="Phát hiện trùng thời gian trong Cấu hình Tỷ Lệ Đóng BHXH"
+              message="Một số giai đoạn áp dụng tỷ lệ BHXH đang bị trùng khoảng thời gian. Vui lòng kiểm tra các dòng được đánh dấu bên dưới:"
+              details={insuranceRateOverlaps.pairs.map(p => `${p.first.name || p.first.fromMonth} ↔ ${p.second.name || p.second.fromMonth}: trùng ${p.rangeLabel}`)}
+            />
+          )}
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
             <div>
               <h3 className="text-sm font-bold uppercase text-slate-800 tracking-wider flex items-center gap-2">
@@ -3184,6 +3489,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
               )}
             </div>
 
+            {insuranceRateOverlaps.hasOverlap && (
+              <PeriodOverlapAlert
+                title="Cảnh báo trùng thời gian trong Cấu hình Tỷ Lệ Đóng BHXH"
+                message="Có giai đoạn áp dụng tỷ lệ BHXH bị trùng khoảng thời gian (Từ tháng → Đến tháng):"
+                details={insuranceRateOverlaps.pairs.map(p => `${p.first.name || p.first.fromMonth} ↔ ${p.second.name || p.second.fromMonth}: trùng ${p.rangeLabel}`)}
+              />
+            )}
+
             {/* Table of periods */}
             <div className="overflow-x-auto bg-white rounded-lg border border-purple-200 shadow-2xs">
               <table className="w-full text-xs text-left border-collapse">
@@ -3206,21 +3519,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                       </td>
                     </tr>
                   ) : (
-                    formData.insuranceRatePeriods.map((period) => {
+                    formData.insuranceRatePeriods.map((period, idx) => {
                       const empSum = Number(((period.socialInsRateEmployee || 0) + (period.healthInsRateEmployee || 0) + (period.unemploymentInsRateEmployee || 0)).toFixed(2));
                       const erSum = Number(((period.socialInsRateEmployer || 0) + (period.healthInsRateEmployer || 0) + (period.unemploymentInsRateEmployer || 0) + (period.tradeUnionRateEmployer || 0)).toFixed(2));
                       const totalSum = Number((empSum + erSum).toFixed(2));
                       const currentMonthKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
                       const isCurrentActive = (!period.toMonth || currentMonthKey <= period.toMonth) && (currentMonthKey >= period.fromMonth);
+                      const isOverlap = insuranceRateOverlaps.overlappingIndices.has(idx);
+                      const overlapHints = insuranceRateOverlaps.conflictMessagesByKey.get(period.id || `idx-${idx}`) || [];
 
                       return (
-                        <tr key={period.id} className="hover:bg-purple-50/40 transition-colors">
+                        <tr key={period.id} className={isOverlap ? 'bg-amber-50/80 hover:bg-amber-100/70 transition-colors' : 'hover:bg-purple-50/40 transition-colors'}>
                           <td className="p-2.5 font-bold text-slate-900">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span>{period.name || 'Giai đoạn áp dụng'}</span>
                               {isCurrentActive && (
                                 <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
                                   Tháng hiện tại
+                                </span>
+                              )}
+                              {isOverlap && (
+                                <span
+                                  className="px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-bold flex items-center gap-0.5"
+                                  title={overlapHints.join(' | ')}
+                                >
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  <span>Trùng thời gian</span>
                                 </span>
                               )}
                             </div>
@@ -4321,7 +4645,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     required
                     value={otPeriodModal.fromMonth}
-                    onChange={e => setOtPeriodModal({ ...otPeriodModal, fromMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setOtPeriodModal({ ...otPeriodModal, fromMonth: e.target.value });
+                    }}
                     className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white"
                   />
                 </div>
@@ -4331,20 +4659,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     disabled={otPeriodModal.isOngoing}
                     value={otPeriodModal.toMonth}
-                    onChange={e => setOtPeriodModal({ ...otPeriodModal, toMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setOtPeriodModal({ ...otPeriodModal, toMonth: e.target.value });
+                    }}
                     className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono ${otPeriodModal.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
                   />
                   <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={otPeriodModal.isOngoing}
-                      onChange={e => setOtPeriodModal({ ...otPeriodModal, isOngoing: e.target.checked })}
+                      onChange={e => {
+                        setConfirmOverlapModalKey(null);
+                        setPeriodModalError(null);
+                        setOtPeriodModal({ ...otPeriodModal, isOngoing: e.target.checked });
+                      }}
                       className="rounded text-emerald-600 cursor-pointer"
                     />
                     <span className="font-semibold text-emerald-900">Đang áp dụng đến nay</span>
                   </label>
                 </div>
               </div>
+
+              {periodModalError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-semibold">
+                  {periodModalError}
+                </div>
+              )}
+
+              {otCandidateOverlaps.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian áp dụng Hệ số OT"
+                  message="Khoảng thời gian đang nhập bị trùng với giai đoạn đã cấu hình:"
+                  details={otCandidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                  showConfirmPrompt={confirmOverlapModalKey === 'ot'}
+                  onConfirmSave={commitSaveOtPeriod}
+                  onCancelConfirm={() => setConfirmOverlapModalKey(null)}
+                />
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
@@ -4473,7 +4826,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     required
                     value={familyDedPeriodModal.fromMonth}
-                    onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, fromMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setFamilyDedPeriodModal({ ...familyDedPeriodModal, fromMonth: e.target.value });
+                    }}
                     className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white"
                   />
                 </div>
@@ -4483,20 +4840,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     disabled={familyDedPeriodModal.isOngoing}
                     value={familyDedPeriodModal.toMonth}
-                    onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, toMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setFamilyDedPeriodModal({ ...familyDedPeriodModal, toMonth: e.target.value });
+                    }}
                     className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono ${familyDedPeriodModal.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
                   />
                   <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={familyDedPeriodModal.isOngoing}
-                      onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, isOngoing: e.target.checked })}
+                      onChange={e => {
+                        setConfirmOverlapModalKey(null);
+                        setPeriodModalError(null);
+                        setFamilyDedPeriodModal({ ...familyDedPeriodModal, isOngoing: e.target.checked });
+                      }}
                       className="rounded text-teal-600 cursor-pointer"
                     />
                     <span className="font-semibold text-teal-900">Đang áp dụng đến nay</span>
                   </label>
                 </div>
               </div>
+
+              {periodModalError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-semibold">
+                  {periodModalError}
+                </div>
+              )}
+
+              {familyDedCandidateOverlaps.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian áp dụng Giảm trừ gia cảnh"
+                  message="Khoảng thời gian đang nhập bị trùng với giai đoạn đã cấu hình:"
+                  details={familyDedCandidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                  showConfirmPrompt={confirmOverlapModalKey === 'family'}
+                  onConfirmSave={commitSaveFamilyDedPeriod}
+                  onCancelConfirm={() => setConfirmOverlapModalKey(null)}
+                />
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -4600,7 +4982,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     required
                     value={taxWithholdingPeriodModal.fromMonth}
-                    onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, fromMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, fromMonth: e.target.value });
+                    }}
                     className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white"
                   />
                 </div>
@@ -4610,20 +4996,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     disabled={taxWithholdingPeriodModal.isOngoing}
                     value={taxWithholdingPeriodModal.toMonth}
-                    onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, toMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, toMonth: e.target.value });
+                    }}
                     className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono ${taxWithholdingPeriodModal.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
                   />
                   <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1.5 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={taxWithholdingPeriodModal.isOngoing}
-                      onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, isOngoing: e.target.checked })}
+                      onChange={e => {
+                        setConfirmOverlapModalKey(null);
+                        setPeriodModalError(null);
+                        setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, isOngoing: e.target.checked });
+                      }}
                       className="rounded text-amber-600 cursor-pointer"
                     />
                     <span className="font-semibold text-amber-900">Đang áp dụng đến nay</span>
                   </label>
                 </div>
               </div>
+
+              {periodModalError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-semibold">
+                  {periodModalError}
+                </div>
+              )}
+
+              {taxWithholdingCandidateOverlaps.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian áp dụng Khấu trừ % thuế tại nguồn"
+                  message="Khoảng thời gian đang nhập bị trùng với giai đoạn đã cấu hình:"
+                  details={taxWithholdingCandidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                  showConfirmPrompt={confirmOverlapModalKey === 'withholding'}
+                  onConfirmSave={commitSaveTaxWithholdingPeriod}
+                  onCancelConfirm={() => setConfirmOverlapModalKey(null)}
+                />
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -4814,7 +5225,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     required
                     value={periodForm.fromMonth}
-                    onChange={e => setPeriodForm({ ...periodForm, fromMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setPeriodForm({ ...periodForm, fromMonth: e.target.value });
+                    }}
                     className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs bg-white focus:ring-2 focus:ring-purple-500 focus:outline-none"
                   />
                   <span className="text-[10px] text-slate-500 mt-0.5 block">Định dạng YYYY-MM (Ví dụ: 2026-01)</span>
@@ -4828,7 +5243,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     type="month"
                     disabled={periodForm.isOngoing}
                     value={periodForm.toMonth}
-                    onChange={e => setPeriodForm({ ...periodForm, toMonth: e.target.value })}
+                    onChange={e => {
+                      setConfirmOverlapModalKey(null);
+                      setPeriodModalError(null);
+                      setPeriodForm({ ...periodForm, toMonth: e.target.value });
+                    }}
                     className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-purple-500 focus:outline-none ${
                       periodForm.isOngoing ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white'
                     }`}
@@ -4837,13 +5256,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     <input
                       type="checkbox"
                       checked={periodForm.isOngoing}
-                      onChange={e => setPeriodForm({ ...periodForm, isOngoing: e.target.checked })}
+                      onChange={e => {
+                        setConfirmOverlapModalKey(null);
+                        setPeriodModalError(null);
+                        setPeriodForm({ ...periodForm, isOngoing: e.target.checked });
+                      }}
                       className="rounded text-purple-600 cursor-pointer"
                     />
                     <span className="font-semibold text-purple-900">Đang áp dụng đến nay (chưa có hạn kết thúc)</span>
                   </label>
                 </div>
               </div>
+
+              {periodModalError && (
+                <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-semibold">
+                  {periodModalError}
+                </div>
+              )}
+
+              {insuranceCandidateOverlaps.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian áp dụng Tỷ lệ đóng BHXH"
+                  message="Khoảng thời gian đang nhập bị trùng với giai đoạn đã cấu hình:"
+                  details={insuranceCandidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                  showConfirmPrompt={confirmOverlapModalKey === 'insurance'}
+                  onConfirmSave={commitSaveInsurancePeriod}
+                  onCancelConfirm={() => setConfirmOverlapModalKey(null)}
+                />
+              )}
 
               {/* Tỷ lệ trích đóng NLĐ */}
               <div className="p-3.5 bg-orange-50/50 rounded-xl border border-orange-200 space-y-2.5">

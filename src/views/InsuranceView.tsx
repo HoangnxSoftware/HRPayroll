@@ -35,12 +35,23 @@ import {
   MoveVertical
 } from 'lucide-react';
 import { InsuranceRecord, Employee, SystemSettings, InsuranceSalaryHistory, InsuranceRatePeriod } from '../types';
-import { formatVND, isEmployeeActiveInMonth, getInsuranceRatesForMonth, getAvailableYears, getEffectiveInsuranceSalaryForMonth } from '../utils/payrollCalculator';
+import {
+  formatVND,
+  isEmployeeActiveInMonth,
+  getInsuranceRatesForMonth,
+  getAvailableYears,
+  getEffectiveInsuranceSalaryForMonth,
+  normalizeToMonthKey,
+  findPeriodOverlaps,
+  findCandidatePeriodOverlaps,
+  PeriodOverlapAnalysis
+} from '../utils/payrollCalculator';
 import * as XLSX from 'xlsx';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintInsuranceModal } from '../components/PrintInsuranceModal';
 import { PrintAnnualInsuranceModal, AnnualEmployeeInsuranceData } from '../components/PrintAnnualInsuranceModal';
 import { exportAnnualInsuranceToExcel } from '../utils/excelHelper';
+import { PeriodOverlapAlert } from '../components/PeriodOverlapAlert';
 
 interface InsuranceViewProps {
   insurances: InsuranceRecord[];
@@ -149,6 +160,8 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
     note: ''
   });
   const [historySuccessMsg, setHistorySuccessMsg] = useState<string | null>(null);
+  const [historyErrorMsg, setHistoryErrorMsg] = useState<string | null>(null);
+  const [confirmInsuranceHistoryOverlap, setConfirmInsuranceHistoryOverlap] = useState(false);
   const [deleteHistoryModal, setDeleteHistoryModal] = useState<{
     isOpen: boolean;
     itemId: string | null;
@@ -160,6 +173,51 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
     itemIndex: null,
     periodLabel: ''
   });
+
+  // Phát hiện trùng thời gian trong Quá trình đóng BHXH của từng nhân viên
+  const insuranceOverlapMap = useMemo(() => {
+    const map = new Map<string, PeriodOverlapAnalysis<InsuranceSalaryHistory>>();
+    insurances.forEach(ins => {
+      if (ins.history && ins.history.length >= 2) {
+        const analysis = findPeriodOverlaps(
+          ins.history,
+          h => `${normalizeToMonthKey(h.fromMonth) || h.fromMonth} → ${h.toMonth ? (normalizeToMonthKey(h.toMonth) || h.toMonth) : 'Nay'}`
+        );
+        if (analysis.hasOverlap) {
+          map.set(ins.employeeId, analysis);
+        }
+      }
+    });
+    return map;
+  }, [insurances]);
+
+  const employeesWithOverlappingInsuranceHistory = useMemo(
+    () => employees.filter(e => insuranceOverlapMap.has(e.id)),
+    [employees, insuranceOverlapMap]
+  );
+
+  const historyTargetOverlaps = useMemo(
+    () =>
+      findPeriodOverlaps(
+        historyTarget?.insurance.history,
+        h => `${normalizeToMonthKey(h.fromMonth) || h.fromMonth} → ${h.toMonth ? (normalizeToMonthKey(h.toMonth) || h.toMonth) : 'Nay'}`
+      ),
+    [historyTarget?.insurance.history]
+  );
+
+  const historyCandidateOverlaps = useMemo(() => {
+    if (!historyTarget) return { hasOverlap: false, conflicts: [], summaryMessage: '' };
+    return findCandidatePeriodOverlaps(
+      historyTarget.insurance.history,
+      {
+        id: historyForm.editingId,
+        fromMonth: historyForm.fromMonth,
+        toMonth: historyForm.toMonth,
+        isOngoing: historyForm.isOngoing
+      },
+      h => `${normalizeToMonthKey(h.fromMonth) || h.fromMonth} → ${h.toMonth ? (normalizeToMonthKey(h.toMonth) || h.toMonth) : 'Nay'}`
+    );
+  }, [historyTarget, historyForm.editingId, historyForm.fromMonth, historyForm.toMonth, historyForm.isOngoing]);
 
   useEffect(() => {
     if (historyTarget) {
@@ -455,6 +513,8 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   const handleOpenHistory = (emp: Employee, ins: InsuranceRecord) => {
     setHistoryTarget({ employee: emp, insurance: ins });
     setHistoryStartDate(ins.startDate || '');
+    setHistoryErrorMsg(null);
+    setConfirmInsuranceHistoryOverlap(false);
     setHistoryForm({
       editingId: null,
       fromMonth: new Date().toISOString().slice(0, 7),
@@ -482,35 +542,37 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   };
 
   const handleEditHistoryItem = (item: InsuranceSalaryHistory) => {
+    setHistoryErrorMsg(null);
+    setConfirmInsuranceHistoryOverlap(false);
     setHistoryForm({
       editingId: item.id,
-      fromMonth: item.fromMonth,
-      toMonth: item.toMonth || '',
+      fromMonth: normalizeToMonthKey(item.fromMonth) || item.fromMonth,
+      toMonth: item.toMonth ? (normalizeToMonthKey(item.toMonth) || item.toMonth) : '',
       isOngoing: !item.toMonth,
       salary: item.salary,
       note: item.note || ''
     });
   };
 
-  const handleSaveHistoryItem = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSaveHistoryItem = () => {
     if (!historyTarget) return;
 
+    const fromKey = normalizeToMonthKey(historyForm.fromMonth) || historyForm.fromMonth;
+    const toMonthVal = historyForm.isOngoing ? '' : (normalizeToMonthKey(historyForm.toMonth) || historyForm.toMonth);
     const currentHistory = [...(historyTarget.insurance.history || [])];
-    const toMonthVal = historyForm.isOngoing ? '' : historyForm.toMonth;
 
     let updatedHistory: InsuranceSalaryHistory[];
 
     if (historyForm.editingId) {
-      updatedHistory = currentHistory.map(h => 
-        h.id === historyForm.editingId 
-          ? { ...h, fromMonth: historyForm.fromMonth, toMonth: toMonthVal, salary: Number(historyForm.salary) || 0, note: historyForm.note }
+      updatedHistory = currentHistory.map(h =>
+        h.id === historyForm.editingId
+          ? { ...h, fromMonth: fromKey, toMonth: toMonthVal, salary: Number(historyForm.salary) || 0, note: historyForm.note }
           : h
       );
     } else {
       const newItem: InsuranceSalaryHistory = {
         id: `h-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        fromMonth: historyForm.fromMonth,
+        fromMonth: fromKey,
         toMonth: toMonthVal,
         salary: Number(historyForm.salary) || 0,
         note: historyForm.note
@@ -545,6 +607,8 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
       insurance: updatedIns
     });
     setHistoryStartDate(resolvedStartDate || '');
+    setHistoryErrorMsg(null);
+    setConfirmInsuranceHistoryOverlap(false);
 
     // Reset form
     setHistoryForm({
@@ -558,6 +622,34 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
 
     setHistorySuccessMsg('Đã lưu thông tin mức đóng BHXH cho thời kỳ này!');
     setTimeout(() => setHistorySuccessMsg(null), 3000);
+  };
+
+  const handleSaveHistoryItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!historyTarget) return;
+
+    const fromKey = normalizeToMonthKey(historyForm.fromMonth);
+    const toKey = historyForm.isOngoing ? '' : normalizeToMonthKey(historyForm.toMonth);
+    if (!fromKey) {
+      setHistoryErrorMsg('Vui lòng chọn tháng bắt đầu hợp lệ.');
+      return;
+    }
+    if (!historyForm.isOngoing && !toKey) {
+      setHistoryErrorMsg('Vui lòng chọn tháng kết thúc hoặc tích chọn "Đang áp dụng đến nay".');
+      return;
+    }
+    if (toKey && toKey < fromKey) {
+      setHistoryErrorMsg('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu.');
+      return;
+    }
+    setHistoryErrorMsg(null);
+
+    if (historyCandidateOverlaps.hasOverlap && !confirmInsuranceHistoryOverlap) {
+      setConfirmInsuranceHistoryOverlap(true);
+      return;
+    }
+
+    commitSaveHistoryItem();
   };
 
   const handleRequestDeleteHistoryItem = (item: InsuranceSalaryHistory, index: number) => {
@@ -967,6 +1059,18 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             </div>
           )}
 
+          {/* Cảnh báo trùng thời gian Quá trình đóng BHXH */}
+          {employeesWithOverlappingInsuranceHistory.length > 0 && (
+            <PeriodOverlapAlert
+              title={`Cảnh báo: Có ${employeesWithOverlappingInsuranceHistory.length} nhân viên bị trùng thời gian trong Quá trình đóng BHXH`}
+              message="Thời gian giữa các giai đoạn lương đóng BHXH bị trùng lặp có thể gây nhầm lẫn khi đối chiếu mức đóng từng tháng:"
+              details={employeesWithOverlappingInsuranceHistory.map(e => {
+                const ov = insuranceOverlapMap.get(e.id);
+                return `${e.fullName} (${e.employeeCode}): ${ov?.summaryMessage || 'Có giai đoạn trùng'}`;
+              })}
+            />
+          )}
+
           {/* Insurance Table */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
@@ -1222,14 +1326,31 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                             )}
                           </td>
                           <td className="px-4 py-3 text-center">
-                            <button
-                              onClick={() => handleOpenHistory(emp, ins)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-                              title="Xem và chỉnh sửa các mức đóng BHXH theo từng giai đoạn cụ thể"
-                            >
-                              <History className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>{historyCount > 0 ? `${historyCount} giai đoạn` : 'Tạo quá trình'}</span>
-                            </button>
+                            {(() => {
+                              const insOverlap = insuranceOverlapMap.get(emp.id);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenHistory(emp, ins)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 border rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                                    insOverlap
+                                      ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                                  }`}
+                                  title={insOverlap ? `Cảnh báo trùng thời gian: ${insOverlap.summaryMessage}` : 'Xem và chỉnh sửa các mức đóng BHXH theo từng giai đoạn cụ thể'}
+                                >
+                                  {insOverlap ? (
+                                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                  ) : (
+                                    <History className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                  )}
+                                  <span>{historyCount > 0 ? `${historyCount} giai đoạn` : 'Tạo quá trình'}</span>
+                                  {insOverlap && (
+                                    <span className="px-1 py-0.2 bg-amber-200 text-amber-950 rounded text-[9px] font-bold">Trùng</span>
+                                  )}
+                                </button>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-3 text-right font-mono font-bold text-red-600">
                             {formatVND(empCost)}
@@ -1946,6 +2067,17 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                   <span className="text-[11px] text-slate-400">Mức lương làm căn cứ trích nộp bảo hiểm qua từng giai đoạn</span>
                 </div>
 
+                {historyTargetOverlaps.hasOverlap && (
+                  <PeriodOverlapAlert
+                    className="mb-3"
+                    title="Cảnh báo trùng thời gian trong Quá trình đóng BHXH"
+                    message="Một số giai đoạn đóng BHXH của nhân viên này đang bị trùng khoảng thời gian:"
+                    details={historyTargetOverlaps.pairs.map(
+                      p => `${normalizeToMonthKey(p.first.fromMonth) || p.first.fromMonth} → ${p.first.toMonth || 'Nay'} trùng với ${normalizeToMonthKey(p.second.fromMonth) || p.second.fromMonth} → ${p.second.toMonth || 'Nay'} (${p.rangeLabel})`
+                    )}
+                  />
+                )}
+
                 <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
@@ -1967,9 +2099,20 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                       ) : (
                         historyTarget.insurance.history.map((item, idx) => {
                           const isOngoing = !item.toMonth;
+                          const isOverlap = historyTargetOverlaps.overlappingIndices.has(idx);
+                          const overlapHints = historyTargetOverlaps.conflictMessagesByKey.get(item.id || `idx-${idx}`) || [];
 
                           return (
-                            <tr key={item.id} className={`hover:bg-slate-50 transition-colors ${isOngoing ? 'bg-emerald-50/30' : ''}`}>
+                            <tr
+                              key={item.id}
+                              className={`transition-colors ${
+                                isOverlap
+                                  ? 'bg-amber-50/80 hover:bg-amber-100/70'
+                                  : isOngoing
+                                    ? 'bg-emerald-50/30 hover:bg-slate-50'
+                                    : 'hover:bg-slate-50'
+                              }`}
+                            >
                               <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">
                                 <span className="inline-flex items-center gap-1">
                                   <span>{item.fromMonth}</span>
@@ -1978,6 +2121,17 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                                     {isOngoing ? 'Đến nay' : item.toMonth}
                                   </span>
                                 </span>
+                                {isOverlap && (
+                                  <div>
+                                    <span
+                                      className="inline-flex items-center gap-0.5 mt-1 px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-sans font-bold"
+                                      title={overlapHints.join(' | ')}
+                                    >
+                                      <AlertTriangle className="w-2.5 h-2.5" />
+                                      <span>Trùng thời gian</span>
+                                    </span>
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900">
                                 {formatVND(item.salary)}
@@ -2037,14 +2191,18 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                     {historyForm.editingId && (
                       <button
                         type="button"
-                        onClick={() => setHistoryForm({
-                          editingId: null,
-                          fromMonth: new Date().toISOString().slice(0, 7),
-                          toMonth: '',
-                          isOngoing: true,
-                          salary: 10000000,
-                          note: ''
-                        })}
+                        onClick={() => {
+                          setHistoryErrorMsg(null);
+                          setConfirmInsuranceHistoryOverlap(false);
+                          setHistoryForm({
+                            editingId: null,
+                            fromMonth: new Date().toISOString().slice(0, 7),
+                            toMonth: '',
+                            isOngoing: true,
+                            salary: 10000000,
+                            note: ''
+                          });
+                        }}
                         className="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer"
                       >
                         Hủy chế độ sửa
@@ -2062,7 +2220,11 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                           type="month"
                           required
                           value={historyForm.fromMonth}
-                          onChange={e => setHistoryForm({ ...historyForm, fromMonth: e.target.value })}
+                          onChange={e => {
+                            setHistoryErrorMsg(null);
+                            setConfirmInsuranceHistoryOverlap(false);
+                            setHistoryForm({ ...historyForm, fromMonth: e.target.value });
+                          }}
                           className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-mono text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                         />
                       </div>
@@ -2075,7 +2237,11 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                           type="month"
                           disabled={historyForm.isOngoing}
                           value={historyForm.toMonth}
-                          onChange={e => setHistoryForm({ ...historyForm, toMonth: e.target.value })}
+                          onChange={e => {
+                            setHistoryErrorMsg(null);
+                            setConfirmInsuranceHistoryOverlap(false);
+                            setHistoryForm({ ...historyForm, toMonth: e.target.value });
+                          }}
                           className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
                             historyForm.isOngoing ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white'
                           }`}
@@ -2084,7 +2250,11 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                           <input
                             type="checkbox"
                             checked={historyForm.isOngoing}
-                            onChange={e => setHistoryForm({ ...historyForm, isOngoing: e.target.checked })}
+                            onChange={e => {
+                              setHistoryErrorMsg(null);
+                              setConfirmInsuranceHistoryOverlap(false);
+                              setHistoryForm({ ...historyForm, isOngoing: e.target.checked });
+                            }}
                             className="rounded text-emerald-600 cursor-pointer"
                           />
                           <span>Đang áp dụng đến nay</span>
@@ -2123,6 +2293,23 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                       </div>
                     </div>
 
+                    {historyErrorMsg && (
+                      <div className="p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg font-semibold">
+                        {historyErrorMsg}
+                      </div>
+                    )}
+
+                    {historyCandidateOverlaps.hasOverlap && (
+                      <PeriodOverlapAlert
+                        title="Cảnh báo trùng thời gian quá trình đóng BHXH"
+                        message="Giai đoạn đang nhập bị trùng thời gian với giai đoạn đã ghi nhận của nhân viên:"
+                        details={historyCandidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                        showConfirmPrompt={confirmInsuranceHistoryOverlap}
+                        onConfirmSave={commitSaveHistoryItem}
+                        onCancelConfirm={() => setConfirmInsuranceHistoryOverlap(false)}
+                      />
+                    )}
+
                     <div className="flex items-center justify-between pt-2 border-t border-slate-200">
                       <span className="text-[11px] text-slate-500 italic">
                         * Mức đóng của giai đoạn hiện tại sẽ tự động cập nhật vào cột "Lương Đóng BHXH" trong danh sách.
@@ -2148,13 +2335,17 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                     <span>Diễn Biến Mức Đóng BHXH Theo Dòng Thời Gian</span>
                   </h4>
                   <div className="flex items-center gap-2 overflow-x-auto pb-2">
-                    {historyTarget.insurance.history.map((h, i) => (
+                    {historyTarget.insurance.history.map((h, i) => {
+                      const isOverlap = historyTargetOverlaps.overlappingIndices.has(i);
+                      return (
                       <div
                         key={h.id}
                         className={`shrink-0 p-3 rounded-xl border text-xs min-w-[170px] ${
-                          !h.toMonth 
-                            ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-medium shadow-xs' 
-                            : 'bg-slate-50 border-slate-200 text-slate-700'
+                          isOverlap
+                            ? 'bg-amber-50 border-amber-300 text-amber-950 font-medium shadow-xs'
+                            : !h.toMonth
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-medium shadow-xs'
+                              : 'bg-slate-50 border-slate-200 text-slate-700'
                         }`}
                       >
                         <div className="text-[10px] text-slate-500 font-mono">
@@ -2166,13 +2357,21 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                         <div className="text-[10px] text-slate-500 truncate mt-0.5">
                           {h.note || 'Điều chỉnh lương đóng'}
                         </div>
-                        {!h.toMonth && (
-                          <span className="inline-block mt-1 text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded">
-                            Hiện hành
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1 flex-wrap mt-1">
+                          {!h.toMonth && (
+                            <span className="inline-block text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded">
+                              Hiện hành
+                            </span>
+                          )}
+                          {isOverlap && (
+                            <span className="inline-block text-[9px] font-bold text-amber-900 bg-amber-200 px-1.5 py-0.2 rounded">
+                              Trùng thời gian
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}

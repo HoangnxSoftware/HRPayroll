@@ -52,7 +52,8 @@ import {
   getTaxBracketsForMonth,
   getTaxExemptionRulesForMonth,
   getTaxWithholdingForMonth,
-  getFamilyDeductionsForMonth
+  getFamilyDeductionsForMonth,
+  isEmployeeActiveInMonth
 } from '../utils/payrollCalculator';
 import { exportTaxReportToExcel, exportAnnualTaxReportToExcel } from '../utils/excelHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
@@ -187,7 +188,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
       if (!emp) return false;
 
       // Department filter
-      if (selectedDepartment !== 'all' && emp.departmentId !== selectedDepartment) {
+      if (selectedDepartment !== 'all' && (p.effectiveDepartmentId || emp.departmentId) !== selectedDepartment) {
         return false;
       }
 
@@ -245,7 +246,9 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
       currentMonth: breakdownSelectedMonth,
       currentYear: breakdownSelectedYear
     };
-    return employees.map(emp => {
+    return employees
+      .filter(emp => isEmployeeActiveInMonth(emp, breakdownSelectedMonth, breakdownSelectedYear))
+      .map(emp => {
       const tk = timekeepings.find(t => t.employeeId === emp.id && (String(t.month) === monthStr || String(t.month) === String(breakdownSelectedMonth)));
       const ins = insurances.find(i => i.employeeId === emp.id);
       const meal = mealRegistrations.find(m => m.employeeId === emp.id && (m.month === monthStr || String(m.month) === String(breakdownSelectedMonth)));
@@ -255,7 +258,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
     }).filter(p => {
       const emp = empMap.get(p.employeeId);
       if (!emp) return false;
-      if (selectedDepartment !== 'all' && emp.departmentId !== selectedDepartment) return false;
+      if (selectedDepartment !== 'all' && (p.effectiveDepartmentId || emp.departmentId) !== selectedDepartment) return false;
       if (taxFilter === 'tax_only' && p.personalIncomeTax <= 0) return false;
       if (taxFilter === 'no_tax' && p.personalIncomeTax > 0) return false;
       if (searchTerm) {

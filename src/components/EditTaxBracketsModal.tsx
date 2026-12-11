@@ -19,8 +19,10 @@ import {
   TRADITIONAL_7_TAX_BRACKETS,
   formatVND, 
   calculateTaxBreakdown, 
-  calculatePersonalIncomeTax 
+  calculatePersonalIncomeTax,
+  findCandidatePeriodOverlaps
 } from '../utils/payrollCalculator';
+import { PeriodOverlapAlert } from './PeriodOverlapAlert';
 
 export interface TaxBracketPeriodEditPayload {
   id: string | null;
@@ -83,11 +85,14 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
     note: periodConfig?.note || ''
   });
 
+  const [confirmOverlapSave, setConfirmOverlapSave] = useState(false);
+
   useEffect(() => {
     if (!isOpen) return;
     const nextBrackets = getInitialBrackets();
     setBrackets(nextBrackets);
     setActivePreset(nextBrackets.length === 5 ? 'current_5' : nextBrackets.length === 7 ? 'legacy_7' : 'custom');
+    setConfirmOverlapSave(false);
     if (periodConfig) {
       setPeriodMeta({
         id: periodConfig.id ?? null,
@@ -99,6 +104,24 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
       });
     }
   }, [isOpen, periodConfig, settings.taxBrackets, settings.currentYear]);
+
+  useEffect(() => {
+    setConfirmOverlapSave(false);
+  }, [periodMeta.fromMonth, periodMeta.toMonth, periodMeta.isOngoing]);
+
+  const candidateOverlaps = useMemo(() => {
+    if (!periodConfig) return null;
+    return findCandidatePeriodOverlaps(
+      settings.taxBracketPeriods,
+      {
+        id: periodMeta.id,
+        fromMonth: periodMeta.fromMonth,
+        toMonth: periodMeta.toMonth,
+        isOngoing: periodMeta.isOngoing
+      },
+      p => p.name || `${p.fromMonth} → ${p.toMonth || 'Đến nay'}`
+    );
+  }, [periodConfig, settings.taxBracketPeriods, periodMeta.id, periodMeta.fromMonth, periodMeta.toMonth, periodMeta.isOngoing]);
 
   // Handle row changes
   const handleUpdateBracket = (index: number, field: keyof TaxBracket, value: any) => {
@@ -227,6 +250,20 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
     return null;
   }, [brackets]);
 
+  const commitSavePeriod = () => {
+    if (!periodConfig || !onSavePeriod) return;
+    const toMonthVal = periodMeta.isOngoing ? '' : periodMeta.toMonth;
+    onSavePeriod({
+      id: periodMeta.id,
+      fromMonth: periodMeta.fromMonth,
+      toMonth: toMonthVal,
+      name: periodMeta.name.trim() || `Biểu thuế ${brackets.length} bậc từ ${periodMeta.fromMonth}`,
+      note: periodMeta.note.trim(),
+      brackets
+    });
+    onClose();
+  };
+
   const handleSave = () => {
     if (validationError) {
       alert(`Không thể lưu cấu hình:\n${validationError}`);
@@ -242,15 +279,11 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
         alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
         return;
       }
-      onSavePeriod({
-        id: periodMeta.id,
-        fromMonth: periodMeta.fromMonth,
-        toMonth: toMonthVal,
-        name: periodMeta.name.trim() || `Biểu thuế ${brackets.length} bậc từ ${periodMeta.fromMonth}`,
-        note: periodMeta.note.trim(),
-        brackets
-      });
-      onClose();
+      if (candidateOverlaps?.hasOverlap && !confirmOverlapSave) {
+        setConfirmOverlapSave(true);
+        return;
+      }
+      commitSavePeriod();
       return;
     }
     onSave(brackets);
@@ -342,6 +375,16 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
                   className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
                 />
               </div>
+              {candidateOverlaps?.hasOverlap && (
+                <PeriodOverlapAlert
+                  title="Cảnh báo trùng thời gian biểu thuế lũy tiến"
+                  message={`Khoảng thời gian đang chọn bị trùng với ${candidateOverlaps.conflicts.length} giai đoạn biểu thuế đã có:`}
+                  details={candidateOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                  showConfirmPrompt={confirmOverlapSave}
+                  onConfirmSave={commitSavePeriod}
+                  onCancelConfirm={() => setConfirmOverlapSave(false)}
+                />
+              )}
             </div>
           )}
           

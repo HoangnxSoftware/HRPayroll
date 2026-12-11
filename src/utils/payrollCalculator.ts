@@ -82,6 +82,222 @@ const findMatchingPeriod = <T extends { fromMonth: string; toMonth?: string }>(
   });
 };
 
+export interface PeriodTimeRange {
+  id?: string;
+  fromMonth: string;
+  toMonth?: string;
+}
+
+export interface PeriodOverlapPair<T extends PeriodTimeRange> {
+  first: T;
+  second: T;
+  firstIndex: number;
+  secondIndex: number;
+  overlapFrom: string;
+  overlapTo: string;
+  rangeLabel: string;
+}
+
+export interface PeriodOverlapAnalysis<T extends PeriodTimeRange> {
+  hasOverlap: boolean;
+  pairs: PeriodOverlapPair<T>[];
+  overlappingIds: Set<string>;
+  overlappingIndices: Set<number>;
+  conflictMessagesByKey: Map<string, string[]>;
+  summaryMessage: string;
+}
+
+export interface CandidatePeriodOverlapConflict<T extends PeriodTimeRange> {
+  item: T;
+  index: number;
+  itemLabel: string;
+  overlapFrom: string;
+  overlapTo: string;
+  rangeLabel: string;
+}
+
+export interface CandidatePeriodOverlapResult<T extends PeriodTimeRange> {
+  hasOverlap: boolean;
+  conflicts: CandidatePeriodOverlapConflict<T>[];
+  summaryMessage: string;
+}
+
+export const formatPeriodOverlapRange = (overlapFrom: string, overlapTo: string): string => {
+  if (!overlapFrom) return '';
+  if (!overlapTo) return `từ ${overlapFrom} trở đi`;
+  if (overlapFrom === overlapTo) return `tháng ${overlapFrom}`;
+  return `${overlapFrom} → ${overlapTo}`;
+};
+
+const getNormalizedPeriodBounds = (fromMonth?: string, toMonth?: string): { start: string; end: string; valid: boolean } => {
+  const start = normalizeToMonthKey(fromMonth);
+  const rawEnd = toMonth ? normalizeToMonthKey(toMonth) : '';
+  if (!/^\d{4}-\d{2}$/.test(start)) {
+    return { start: '', end: '', valid: false };
+  }
+  const end = /^\d{4}-\d{2}$/.test(rawEnd) ? rawEnd : '9999-12';
+  if (end < start) {
+    return { start, end, valid: false };
+  }
+  return { start, end, valid: true };
+};
+
+/**
+ * Phát hiện tất cả các cặp giai đoạn bị trùng thời gian trong một danh sách quá trình (Từ tháng → Đến tháng).
+ */
+export const findPeriodOverlaps = <T extends PeriodTimeRange>(
+  periods: T[] | undefined,
+  getLabel?: (item: T, index: number) => string
+): PeriodOverlapAnalysis<T> => {
+  const empty: PeriodOverlapAnalysis<T> = {
+    hasOverlap: false,
+    pairs: [],
+    overlappingIds: new Set<string>(),
+    overlappingIndices: new Set<number>(),
+    conflictMessagesByKey: new Map<string, string[]>(),
+    summaryMessage: ''
+  };
+  if (!periods || periods.length < 2) return empty;
+
+  const pairs: PeriodOverlapPair<T>[] = [];
+  const overlappingIds = new Set<string>();
+  const overlappingIndices = new Set<number>();
+  const conflictMessagesByKey = new Map<string, string[]>();
+
+  const defaultLabel = (item: T, idx: number) => {
+    const f = normalizeToMonthKey(item.fromMonth) || item.fromMonth || `#${idx + 1}`;
+    const t = item.toMonth ? (normalizeToMonthKey(item.toMonth) || item.toMonth) : 'Đến nay';
+    return `${f} → ${t}`;
+  };
+
+  for (let i = 0; i < periods.length; i++) {
+    const a = periods[i];
+    const boundsA = getNormalizedPeriodBounds(a.fromMonth, a.toMonth);
+    if (!boundsA.valid) continue;
+
+    for (let j = i + 1; j < periods.length; j++) {
+      const b = periods[j];
+      const boundsB = getNormalizedPeriodBounds(b.fromMonth, b.toMonth);
+      if (!boundsB.valid) continue;
+
+      if (boundsA.start <= boundsB.end && boundsB.start <= boundsA.end) {
+        const overlapFrom = boundsA.start > boundsB.start ? boundsA.start : boundsB.start;
+        const minEnd = boundsA.end < boundsB.end ? boundsA.end : boundsB.end;
+        const overlapTo = minEnd === '9999-12' ? '' : minEnd;
+        const rangeLabel = formatPeriodOverlapRange(overlapFrom, overlapTo);
+
+        pairs.push({
+          first: a,
+          second: b,
+          firstIndex: i,
+          secondIndex: j,
+          overlapFrom,
+          overlapTo,
+          rangeLabel
+        });
+
+        overlappingIndices.add(i);
+        overlappingIndices.add(j);
+        if (a.id) overlappingIds.add(a.id);
+        if (b.id) overlappingIds.add(b.id);
+
+        const labelA = getLabel ? getLabel(a, i) : defaultLabel(a, i);
+        const labelB = getLabel ? getLabel(b, j) : defaultLabel(b, j);
+
+        const keyA = a.id || `idx-${i}`;
+        const keyB = b.id || `idx-${j}`;
+        conflictMessagesByKey.set(keyA, [
+          ...(conflictMessagesByKey.get(keyA) || []),
+          `Trùng với "${labelB}" (${rangeLabel})`
+        ]);
+        conflictMessagesByKey.set(keyB, [
+          ...(conflictMessagesByKey.get(keyB) || []),
+          `Trùng với "${labelA}" (${rangeLabel})`
+        ]);
+      }
+    }
+  }
+
+  const summaryMessage = pairs.length > 0
+    ? pairs
+        .slice(0, 3)
+        .map(p => {
+          const la = getLabel ? getLabel(p.first, p.firstIndex) : defaultLabel(p.first, p.firstIndex);
+          const lb = getLabel ? getLabel(p.second, p.secondIndex) : defaultLabel(p.second, p.secondIndex);
+          return `[${la}] trùng [${lb}] (${p.rangeLabel})`;
+        })
+        .join('; ') + (pairs.length > 3 ? ` và ${pairs.length - 3} cặp khác` : '')
+    : '';
+
+  return {
+    hasOverlap: pairs.length > 0,
+    pairs,
+    overlappingIds,
+    overlappingIndices,
+    conflictMessagesByKey,
+    summaryMessage
+  };
+};
+
+/**
+ * Kiểm tra xem một giai đoạn đang nhập/sửa có bị trùng thời gian với các giai đoạn khác đã có hay không.
+ */
+export const findCandidatePeriodOverlaps = <T extends PeriodTimeRange>(
+  periods: T[] | undefined,
+  candidate: { id?: string | null; fromMonth: string; toMonth?: string; isOngoing?: boolean },
+  getLabel?: (item: T, index: number) => string
+): CandidatePeriodOverlapResult<T> => {
+  const empty: CandidatePeriodOverlapResult<T> = {
+    hasOverlap: false,
+    conflicts: [],
+    summaryMessage: ''
+  };
+  if (!periods || periods.length === 0) return empty;
+
+  const candidateTo = candidate.isOngoing ? '' : (candidate.toMonth || '');
+  const candBounds = getNormalizedPeriodBounds(candidate.fromMonth, candidateTo);
+  if (!candBounds.valid) return empty;
+
+  const conflicts: CandidatePeriodOverlapConflict<T>[] = [];
+  const defaultLabel = (item: T, idx: number) => {
+    const f = normalizeToMonthKey(item.fromMonth) || item.fromMonth || `#${idx + 1}`;
+    const t = item.toMonth ? (normalizeToMonthKey(item.toMonth) || item.toMonth) : 'Đến nay';
+    return `${f} → ${t}`;
+  };
+
+  periods.forEach((item, index) => {
+    if (candidate.id && item.id && item.id === candidate.id) return;
+    const itemBounds = getNormalizedPeriodBounds(item.fromMonth, item.toMonth);
+    if (!itemBounds.valid) return;
+
+    if (candBounds.start <= itemBounds.end && itemBounds.start <= candBounds.end) {
+      const overlapFrom = candBounds.start > itemBounds.start ? candBounds.start : itemBounds.start;
+      const minEnd = candBounds.end < itemBounds.end ? candBounds.end : itemBounds.end;
+      const overlapTo = minEnd === '9999-12' ? '' : minEnd;
+      const rangeLabel = formatPeriodOverlapRange(overlapFrom, overlapTo);
+      const itemLabel = getLabel ? getLabel(item, index) : defaultLabel(item, index);
+      conflicts.push({
+        item,
+        index,
+        itemLabel,
+        overlapFrom,
+        overlapTo,
+        rangeLabel
+      });
+    }
+  });
+
+  const summaryMessage = conflicts.length > 0
+    ? conflicts.map(c => `"${c.itemLabel}" (trùng tại ${c.rangeLabel})`).join('; ')
+    : '';
+
+  return {
+    hasOverlap: conflicts.length > 0,
+    conflicts,
+    summaryMessage
+  };
+};
+
 export const getInsuranceRatesForMonth = (
   settings: SystemSettings,
   year?: number,
@@ -1082,6 +1298,7 @@ export interface EffectiveWorkRecord {
   salaryPercent?: number;
   transferLocation?: string;
   note?: string;
+  matchedWorkHistory?: boolean;
 }
 
 /**
@@ -1096,12 +1313,18 @@ export const getEffectiveWorkRecordForMonth = (
 ): EffectiveWorkRecord => {
   const targetMonthStr = `${year}-${String(month).padStart(2, '0')}`;
 
-  // 1. Kiểm tra nếu nhân viên có danh sách workHistory được lưu trữ
-  if (employee.workHistory && employee.workHistory.length > 0) {
-    const sorted = [...employee.workHistory].sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+  // 1. Kiểm tra nếu nhân viên có danh sách workHistory hợp lệ được lưu trữ
+  const datedHistory = (employee.workHistory || []).filter(
+    h => Boolean(normalizeToMonthKey(h.fromMonth) || (h.toMonth && normalizeToMonthKey(h.toMonth)))
+  );
+
+  if (datedHistory.length > 0) {
+    const sorted = [...datedHistory].sort((a, b) =>
+      normalizeToMonthKey(b.fromMonth).localeCompare(normalizeToMonthKey(a.fromMonth))
+    );
     const matched = sorted.find(h => {
-      const fromM = h.fromMonth ? h.fromMonth.slice(0, 7) : '';
-      const toM = h.toMonth ? h.toMonth.slice(0, 7) : '';
+      const fromM = normalizeToMonthKey(h.fromMonth);
+      const toM = h.toMonth ? normalizeToMonthKey(h.toMonth) : '';
       const afterFrom = !fromM || targetMonthStr >= fromM;
       const beforeTo = !toM || targetMonthStr <= toM;
       return afterFrom && beforeTo;
@@ -1117,9 +1340,24 @@ export const getEffectiveWorkRecordForMonth = (
         hourlyRate: matched.hourlyRate ?? employee.hourlyRate,
         salaryPercent: matched.salaryPercent ?? employee.salaryPercent,
         transferLocation: matched.transferLocation || employee.transferLocation,
-        note: matched.note
+        note: matched.note,
+        matchedWorkHistory: true
       };
     }
+
+    // Có khai báo Quá trình làm việc nhưng tháng này nằm ngoài tất cả các giai đoạn (vd: khoảng gián đoạn giữa 2 giai đoạn, trước khi vào làm, hoặc sau khi đã kết thúc quá trình)
+    return {
+      departmentId: employee.departmentId,
+      positionId: employee.positionId,
+      workStatus: 'resigned',
+      salaryBasis: employee.salaryBasis,
+      baseSalary: 0,
+      hourlyRate: 0,
+      salaryPercent: 0,
+      transferLocation: employee.transferLocation,
+      note: 'Không thuộc giai đoạn nào trong Quá trình làm việc',
+      matchedWorkHistory: false
+    };
   }
 
   // 2. Tự động xác định trạng thái dựa trên các mốc thời gian Thử việc, Thai sản, Điều chuyển, Nghỉ việc
@@ -1130,14 +1368,14 @@ export const getEffectiveWorkRecordForMonth = (
 
   // Thử việc:
   if (employee.probationStartDate) {
-    const probStart = employee.probationStartDate.slice(0, 7);
-    const probEnd = employee.probationEndDate ? employee.probationEndDate.slice(0, 7) : probStart;
-    if (targetMonthStr >= probStart && targetMonthStr <= probEnd) {
+    const probStart = normalizeToMonthKey(employee.probationStartDate);
+    const probEnd = employee.probationEndDate ? normalizeToMonthKey(employee.probationEndDate) : probStart;
+    if (probStart && targetMonthStr >= probStart && targetMonthStr <= probEnd) {
       currentStatus = 'probation';
       if (employee.salaryPercent) {
         currentPercent = employee.salaryPercent;
       }
-    } else if (targetMonthStr > probEnd && employee.workStatus === 'probation') {
+    } else if (probEnd && targetMonthStr > probEnd && employee.workStatus === 'probation') {
       // Hết thời gian thử việc -> Tự động chuyển thành Chính thức (active)
       currentStatus = 'active';
       currentPercent = 100;
@@ -1146,11 +1384,11 @@ export const getEffectiveWorkRecordForMonth = (
 
   // Nghỉ thai sản:
   if (employee.maternityStartDate) {
-    const matStart = employee.maternityStartDate.slice(0, 7);
-    const matEnd = employee.maternityEndDate ? employee.maternityEndDate.slice(0, 7) : '9999-12';
-    if (targetMonthStr >= matStart && targetMonthStr <= matEnd) {
+    const matStart = normalizeToMonthKey(employee.maternityStartDate);
+    const matEnd = employee.maternityEndDate ? normalizeToMonthKey(employee.maternityEndDate) : '9999-12';
+    if (matStart && targetMonthStr >= matStart && targetMonthStr <= matEnd) {
       currentStatus = 'maternity';
-    } else if (targetMonthStr > matEnd && employee.workStatus === 'maternity') {
+    } else if (matEnd && targetMonthStr > matEnd && employee.workStatus === 'maternity') {
       // Hết thời gian thai sản -> Tự động tiếp tục Chính thức (active)
       currentStatus = 'active';
     }
@@ -1158,12 +1396,12 @@ export const getEffectiveWorkRecordForMonth = (
 
   // Điều chuyển công tác:
   if (employee.transferStartDate) {
-    const transStart = employee.transferStartDate.slice(0, 7);
-    const transEnd = employee.transferEndDate ? employee.transferEndDate.slice(0, 7) : '9999-12';
-    if (targetMonthStr >= transStart && targetMonthStr <= transEnd) {
+    const transStart = normalizeToMonthKey(employee.transferStartDate);
+    const transEnd = employee.transferEndDate ? normalizeToMonthKey(employee.transferEndDate) : '9999-12';
+    if (transStart && targetMonthStr >= transStart && targetMonthStr <= transEnd) {
       currentStatus = 'transferred';
       currentLocation = employee.transferLocation;
-    } else if (targetMonthStr > transEnd && employee.workStatus === 'transferred') {
+    } else if (transEnd && targetMonthStr > transEnd && employee.workStatus === 'transferred') {
       // Hết thời gian điều chuyển -> Tự động trở lại Chính thức (active)
       currentStatus = 'active';
     }
@@ -1171,8 +1409,8 @@ export const getEffectiveWorkRecordForMonth = (
 
   // Nghỉ việc:
   if (employee.resignationDate) {
-    const resMonth = employee.resignationDate.slice(0, 7);
-    if (targetMonthStr > resMonth) {
+    const resMonth = normalizeToMonthKey(employee.resignationDate);
+    if (resMonth && targetMonthStr > resMonth) {
       currentStatus = 'resigned';
     }
   }
@@ -1906,17 +2144,24 @@ export const isEmployeeActiveInMonth = (
   year: number
 ): boolean => {
   const targetMonthStr = `${year}-${String(month).padStart(2, '0')}`;
+  const hasDatedWorkHistory = (employee.workHistory || []).some(
+    h => Boolean(normalizeToMonthKey(h.fromMonth) || (h.toMonth && normalizeToMonthKey(h.toMonth)))
+  );
 
-  // 1. Ngày vào làm: nếu chưa vào làm trong tháng này thì không hiển thị
-  if (employee.startDate) {
-    const startMonthStr = employee.startDate.slice(0, 7);
-    if (targetMonthStr < startMonthStr) {
+  // 1. Nếu chưa có Quá trình làm việc chi tiết, kiểm tra ngày vào làm
+  if (!hasDatedWorkHistory && employee.startDate) {
+    const startMonthStr = normalizeToMonthKey(employee.startDate);
+    if (startMonthStr && targetMonthStr < startMonthStr) {
       return false;
     }
   }
 
   // 2. Tra cứu trạng thái làm việc có hiệu lực trong tháng theo Quá trình làm việc
   const effective = getEffectiveWorkRecordForMonth(employee, year, month);
+
+  if (hasDatedWorkHistory && !effective.matchedWorkHistory) {
+    return false;
+  }
 
   // Không hiển thị nếu trong tháng này đã nghỉ việc, đang nghỉ thai sản hoặc đang điều chuyển
   if (effective.workStatus === 'resigned') {

@@ -47,13 +47,17 @@ import {
   getFamilyDeductionsForMonth,
   countMonthsInPeriod,
   normalizeToMonthKey,
-  syncDependentSummaryFromHistory
+  syncDependentSummaryFromHistory,
+  findPeriodOverlaps,
+  findCandidatePeriodOverlaps,
+  PeriodOverlapAnalysis
 } from '../utils/payrollCalculator';
 import { downloadDependentTemplate, readDependentExcel, ParsedDependentImportRow } from '../utils/excelHelper';
 import * as XLSX from 'xlsx';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintDependentsModal } from '../components/PrintDependentsModal';
 import { DependentImportPreviewModal } from '../components/DependentImportPreviewModal';
+import { PeriodOverlapAlert } from '../components/PeriodOverlapAlert';
 
 interface DependentsViewProps {
   dependents: Dependent[];
@@ -145,11 +149,80 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     note: ''
   });
   const [historyFeedback, setHistoryFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [confirmPeriodOverlapSave, setConfirmPeriodOverlapSave] = useState(false);
   const [deletePeriodConfirm, setDeletePeriodConfirm] = useState<{
     isOpen: boolean;
     periodId: string | null;
     label: string;
   }>({ isOpen: false, periodId: null, label: '' });
+
+  // Phát hiện trùng thời gian trong quá trình giảm trừ của từng người phụ thuộc
+  const dependentDeductionOverlapMap = useMemo(() => {
+    const map = new Map<string, PeriodOverlapAnalysis<DependentDeductionPeriod>>();
+    dependents.forEach(dep => {
+      if (dep.deductionHistory && dep.deductionHistory.length >= 2) {
+        const analysis = findPeriodOverlaps(
+          dep.deductionHistory,
+          p => `${normalizeToMonthKey(p.fromMonth) || p.fromMonth} → ${p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : 'Nay'}`
+        );
+        if (analysis.hasOverlap) {
+          map.set(dep.id, analysis);
+        }
+      }
+    });
+    return map;
+  }, [dependents]);
+
+  const dependentsWithOverlappingHistory = useMemo(
+    () => dependents.filter(d => dependentDeductionOverlapMap.has(d.id)),
+    [dependents, dependentDeductionOverlapMap]
+  );
+
+  const historyDepSortedPeriods = useMemo(() => {
+    if (!historyDep || !historyDep.deductionHistory || historyDep.deductionHistory.length === 0) return [];
+    return [...historyDep.deductionHistory].sort((a, b) =>
+      normalizeToMonthKey(a.fromMonth).localeCompare(normalizeToMonthKey(b.fromMonth))
+    );
+  }, [historyDep]);
+
+  const historyDepOverlaps = useMemo(
+    () =>
+      findPeriodOverlaps(
+        historyDepSortedPeriods,
+        p => `${normalizeToMonthKey(p.fromMonth) || p.fromMonth} → ${p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : 'Nay'}`
+      ),
+    [historyDepSortedPeriods]
+  );
+
+  const candidatePeriodOverlaps = useMemo(() => {
+    if (!historyDep) return { hasOverlap: false, conflicts: [], summaryMessage: '' };
+    const raw = historyDep.deductionHistory || [];
+    const fromKey = normalizeToMonthKey(periodForm.fromMonth);
+    const simulatedBase = !periodForm.editingId && /^\d{4}-\d{2}$/.test(fromKey)
+      ? (() => {
+          const [fy, fm] = fromKey.split('-').map(Number);
+          const prevEnd = new Date(fy, fm - 2, 1);
+          const prevEndKey = `${prevEnd.getFullYear()}-${String(prevEnd.getMonth() + 1).padStart(2, '0')}`;
+          return raw.map(p => {
+            if (!p.toMonth && normalizeToMonthKey(p.fromMonth) < fromKey) {
+              return { ...p, toMonth: prevEndKey };
+            }
+            return p;
+          });
+        })()
+      : raw;
+
+    return findCandidatePeriodOverlaps(
+      simulatedBase,
+      {
+        id: periodForm.editingId,
+        fromMonth: periodForm.fromMonth,
+        toMonth: periodForm.toMonth,
+        isOngoing: periodForm.isOngoing
+      },
+      p => `${normalizeToMonthKey(p.fromMonth) || p.fromMonth} → ${p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : 'Nay'}`
+    );
+  }, [historyDep, periodForm.editingId, periodForm.fromMonth, periodForm.toMonth, periodForm.isOngoing]);
 
   // State cho Tab 2: Quá trình tính giảm trừ cả năm (12 tháng)
   const [processYear, setProcessYear] = useState<number>(currentWorkingYear);
@@ -355,6 +428,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
   const handleOpenHistoryModal = (dep: Dependent) => {
     setHistoryDepId(dep.id);
     setHistoryFeedback(null);
+    setConfirmPeriodOverlapSave(false);
     setDeletePeriodConfirm({ isOpen: false, periodId: null, label: '' });
     setPeriodForm({
       editingId: null,
@@ -428,26 +502,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     showHistoryNotice('success', `Đã tự động tách quá trình thành 2 giai đoạn (${startKey} → ${prevMonthEnd}: 4.4tr và ${splitMonth} → nay: ${formatVND(defaultDeduction)})!`);
   };
 
-  // Lưu Thêm / Sửa giai đoạn trong Modal Quá trình
-  const handleSavePeriod = (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitSavePeriod = () => {
     if (!historyDep) return;
-
     const fromKey = normalizeToMonthKey(periodForm.fromMonth);
     const toKey = periodForm.isOngoing ? '' : normalizeToMonthKey(periodForm.toMonth);
-
-    if (!fromKey) {
-      showHistoryNotice('error', 'Vui lòng chọn Tháng bắt đầu (YYYY-MM).');
-      return;
-    }
-    if (!periodForm.isOngoing && !toKey) {
-      showHistoryNotice('error', 'Vui lòng chọn Tháng kết thúc hoặc tích "Đang áp dụng đến nay".');
-      return;
-    }
-    if (toKey && toKey < fromKey) {
-      showHistoryNotice('error', 'Tháng kết thúc không được nhỏ hơn Tháng bắt đầu.');
-      return;
-    }
 
     const effectiveAmt =
       periodForm.status === 'paused' || periodForm.status === 'ended'
@@ -484,6 +542,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     const syncedDep = syncDependentSummaryFromHistory(historyDep, updatedHistory, defaultDeduction);
     onUpdateDependent(syncedDep);
     showHistoryNotice('success', periodForm.editingId ? 'Đã cập nhật giai đoạn giảm trừ!' : 'Đã thêm giai đoạn giảm trừ mới!');
+    setConfirmPeriodOverlapSave(false);
 
     setPeriodForm({
       editingId: null,
@@ -496,7 +555,37 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     });
   };
 
+  // Lưu Thêm / Sửa giai đoạn trong Modal Quá trình
+  const handleSavePeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!historyDep) return;
+
+    const fromKey = normalizeToMonthKey(periodForm.fromMonth);
+    const toKey = periodForm.isOngoing ? '' : normalizeToMonthKey(periodForm.toMonth);
+
+    if (!fromKey) {
+      showHistoryNotice('error', 'Vui lòng chọn Tháng bắt đầu (YYYY-MM).');
+      return;
+    }
+    if (!periodForm.isOngoing && !toKey) {
+      showHistoryNotice('error', 'Vui lòng chọn Tháng kết thúc hoặc tích "Đang áp dụng đến nay".');
+      return;
+    }
+    if (toKey && toKey < fromKey) {
+      showHistoryNotice('error', 'Tháng kết thúc không được nhỏ hơn Tháng bắt đầu.');
+      return;
+    }
+
+    if (candidatePeriodOverlaps.hasOverlap && !confirmPeriodOverlapSave) {
+      setConfirmPeriodOverlapSave(true);
+      return;
+    }
+
+    commitSavePeriod();
+  };
+
   const handleEditPeriodClick = (item: DependentDeductionPeriod) => {
+    setConfirmPeriodOverlapSave(false);
     setPeriodForm({
       editingId: item.id,
       fromMonth: normalizeToMonthKey(item.fromMonth),
@@ -1229,6 +1318,19 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
             </div>
           )}
 
+          {/* Cảnh báo trùng thời gian Quá trình giảm trừ NPT */}
+          {dependentsWithOverlappingHistory.length > 0 && (
+            <PeriodOverlapAlert
+              title={`Cảnh báo: Có ${dependentsWithOverlappingHistory.length} người phụ thuộc bị trùng thời gian trong Quá trình giảm trừ`}
+              message="Các giai đoạn giảm trừ bị trùng thời gian có thể làm tính sai số tháng hoặc mức giảm trừ gia cảnh khi tính thuế TNCN:"
+              details={dependentsWithOverlappingHistory.map(d => {
+                const ov = dependentDeductionOverlapMap.get(d.id);
+                const emp = empMap.get(d.employeeId);
+                return `${d.fullName} (NLĐ: ${emp?.fullName || '—'}): ${ov?.summaryMessage || 'Có giai đoạn trùng'}`;
+              })}
+            />
+          )}
+
           {/* Search, Sort & Warning Filters */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs text-xs space-y-3">
             <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
@@ -1593,17 +1695,33 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                               <span className="text-slate-400"> → </span>
                               <span>{dep.endDate || 'Hiện tại'}</span>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenHistoryModal(dep)}
-                              className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold transition-colors cursor-pointer"
-                              title="Nhấn để xem và thiết lập chi tiết quá trình tính giảm trừ qua từng giai đoạn"
-                            >
-                              <History className="w-3 h-3 text-emerald-600" />
-                              <span>
-                                {periods.length > 0 ? `${periods.length} giai đoạn` : 'Thiết lập quá trình'}
-                              </span>
-                            </button>
+                            {(() => {
+                              const depOverlap = dependentDeductionOverlapMap.get(dep.id);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenHistoryModal(dep)}
+                                  className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition-colors cursor-pointer ${
+                                    depOverlap
+                                      ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                                      : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                                  }`}
+                                  title={depOverlap ? `Cảnh báo trùng thời gian: ${depOverlap.summaryMessage}` : 'Nhấn để xem và thiết lập chi tiết quá trình tính giảm trừ qua từng giai đoạn'}
+                                >
+                                  {depOverlap ? (
+                                    <AlertTriangle className="w-3 h-3 text-amber-600" />
+                                  ) : (
+                                    <History className="w-3 h-3 text-emerald-600" />
+                                  )}
+                                  <span>
+                                    {periods.length > 0 ? `${periods.length} giai đoạn` : 'Thiết lập quá trình'}
+                                  </span>
+                                  {depOverlap && (
+                                    <span className="px-1 py-0.2 bg-amber-200 text-amber-950 rounded text-[9px]">Trùng</span>
+                                  )}
+                                </button>
+                              );
+                            })()}
                           </td>
                           <td className="px-4 py-3.5 text-right font-mono">
                             <div className={`font-bold ${effNow.isEligible ? 'text-emerald-700' : 'text-slate-400 line-through'}`}>
@@ -2369,6 +2487,17 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                     </div>
                   )}
 
+                  {historyDepOverlaps.hasOverlap && (
+                    <PeriodOverlapAlert
+                      className="mb-3"
+                      title="Cảnh báo trùng thời gian trong Quá trình tính giảm trừ NPT"
+                      message="Một số giai đoạn giảm trừ đang bị trùng khoảng thời gian áp dụng:"
+                      details={historyDepOverlaps.pairs.map(
+                        p => `${normalizeToMonthKey(p.first.fromMonth) || p.first.fromMonth} → ${p.first.toMonth || 'Nay'} trùng với ${normalizeToMonthKey(p.second.fromMonth) || p.second.fromMonth} → ${p.second.toMonth || 'Nay'} (${p.rangeLabel})`
+                      )}
+                    />
+                  )}
+
                   <div className="border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
@@ -2390,14 +2519,25 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                             </td>
                           </tr>
                         ) : (
-                          periods.map(item => {
+                          periods.map((item, idx) => {
                             const isOngoing = !item.toMonth;
                             const status = item.status || ((Number(item.deductionAmount) || 0) > 0 ? 'active' : 'paused');
                             const mCount = countMonthsInPeriod(item.fromMonth, item.toMonth, currentWorkingMonthKey);
                             const stageTotal = status === 'active' ? mCount * (Number(item.deductionAmount) || 0) : 0;
+                            const isOverlap = historyDepOverlaps.overlappingIndices.has(idx);
+                            const overlapHints = historyDepOverlaps.conflictMessagesByKey.get(item.id || `idx-${idx}`) || [];
 
                             return (
-                              <tr key={item.id} className={`hover:bg-slate-50 transition-colors ${isOngoing && status === 'active' ? 'bg-emerald-50/30' : ''}`}>
+                              <tr
+                                key={item.id}
+                                className={`transition-colors ${
+                                  isOverlap
+                                    ? 'bg-amber-50/80 hover:bg-amber-100/70'
+                                    : isOngoing && status === 'active'
+                                      ? 'bg-emerald-50/30 hover:bg-slate-50'
+                                      : 'hover:bg-slate-50'
+                                }`}
+                              >
                                 <td className="px-3 py-2.5 font-mono font-semibold text-slate-800 whitespace-nowrap">
                                   <span className="inline-flex items-center gap-1">
                                     <span>{item.fromMonth}</span>
@@ -2406,6 +2546,17 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                                       {isOngoing ? 'Đến nay' : item.toMonth}
                                     </span>
                                   </span>
+                                  {isOverlap && (
+                                    <div>
+                                      <span
+                                        className="inline-flex items-center gap-0.5 mt-1 px-1.5 py-0.5 bg-amber-200 text-amber-950 rounded text-[9px] font-sans font-bold"
+                                        title={overlapHints.join(' | ')}
+                                      >
+                                        <AlertTriangle className="w-2.5 h-2.5" />
+                                        <span>Trùng thời gian</span>
+                                      </span>
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="px-3 py-2.5 text-center whitespace-nowrap">
                                   {status === 'active' && (
@@ -2485,7 +2636,8 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                       {periodForm.editingId && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setConfirmPeriodOverlapSave(false);
                             setPeriodForm({
                               editingId: null,
                               fromMonth: currentWorkingMonthKey,
@@ -2494,8 +2646,8 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                               status: 'active',
                               deductionAmount: defaultDeduction,
                               note: ''
-                            })
-                          }
+                            });
+                          }}
                           className="text-xs text-slate-500 hover:text-slate-800 underline cursor-pointer"
                         >
                           Hủy chế độ sửa
@@ -2513,7 +2665,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                             type="month"
                             required
                             value={periodForm.fromMonth}
-                            onChange={e => setPeriodForm({ ...periodForm, fromMonth: e.target.value })}
+                            onChange={e => {
+                              setConfirmPeriodOverlapSave(false);
+                              setPeriodForm({ ...periodForm, fromMonth: e.target.value });
+                            }}
                             className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white font-mono text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                           />
                         </div>
@@ -2526,7 +2681,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                             type="month"
                             disabled={periodForm.isOngoing}
                             value={periodForm.toMonth}
-                            onChange={e => setPeriodForm({ ...periodForm, toMonth: e.target.value })}
+                            onChange={e => {
+                              setConfirmPeriodOverlapSave(false);
+                              setPeriodForm({ ...periodForm, toMonth: e.target.value });
+                            }}
                             className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
                               periodForm.isOngoing ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-white'
                             }`}
@@ -2535,7 +2693,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                             <input
                               type="checkbox"
                               checked={periodForm.isOngoing}
-                              onChange={e => setPeriodForm({ ...periodForm, isOngoing: e.target.checked })}
+                              onChange={e => {
+                                setConfirmPeriodOverlapSave(false);
+                                setPeriodForm({ ...periodForm, isOngoing: e.target.checked });
+                              }}
                               className="rounded text-emerald-600 cursor-pointer"
                             />
                             <span>Đang áp dụng đến nay</span>
@@ -2626,6 +2787,17 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                         />
                       </div>
 
+                      {candidatePeriodOverlaps.hasOverlap && (
+                        <PeriodOverlapAlert
+                          title="Cảnh báo trùng thời gian quá trình giảm trừ NPT"
+                          message="Giai đoạn đang nhập bị trùng thời gian với giai đoạn giảm trừ đã có:"
+                          details={candidatePeriodOverlaps.conflicts.map(c => `${c.itemLabel} (trùng ${c.rangeLabel})`)}
+                          showConfirmPrompt={confirmPeriodOverlapSave}
+                          onConfirmSave={commitSavePeriod}
+                          onCancelConfirm={() => setConfirmPeriodOverlapSave(false)}
+                        />
+                      )}
+
                       <div className="flex items-center justify-between pt-2 border-t border-slate-200 gap-3 flex-wrap">
                         <span className="text-[11px] text-slate-500 italic">
                           * Hệ thống sẽ tự động tra cứu đúng giai đoạn khi tính Bảng lương tháng & Quyết toán thuế TNCN cả năm.
@@ -2651,20 +2823,23 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                       <span>Diễn Biến Quá Trình Tính Giảm Trừ Theo Dòng Thời Gian</span>
                     </h4>
                     <div className="flex items-center gap-2.5 overflow-x-auto pb-2">
-                      {periods.map(p => {
+                      {periods.map((p, idx) => {
                         const status = p.status || ((Number(p.deductionAmount) || 0) > 0 ? 'active' : 'paused');
                         const isOngoing = !p.toMonth;
+                        const isOverlap = historyDepOverlaps.overlappingIndices.has(idx);
                         return (
                           <div
                             key={p.id}
                             className={`shrink-0 p-3 rounded-xl border text-xs min-w-[185px] max-w-[230px] ${
-                              status === 'paused'
-                                ? 'bg-amber-50 border-amber-300 text-amber-950'
-                                : status === 'ended'
-                                  ? 'bg-rose-50 border-rose-200 text-rose-950'
-                                  : isOngoing
-                                    ? 'bg-emerald-50 border-emerald-300 text-emerald-950 shadow-xs'
-                                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                              isOverlap
+                                ? 'bg-amber-50 border-amber-400 text-amber-950'
+                                : status === 'paused'
+                                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                                  : status === 'ended'
+                                    ? 'bg-rose-50 border-rose-200 text-rose-950'
+                                    : isOngoing
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950 shadow-xs'
+                                      : 'bg-slate-50 border-slate-200 text-slate-700'
                             }`}
                           >
                             <div className="text-[10px] text-slate-500 font-mono">
@@ -2676,25 +2851,32 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                             <div className="text-[10px] text-slate-600 truncate mt-0.5" title={p.note || ''}>
                               {p.note || (status === 'paused' ? 'Tạm ngừng giảm trừ' : status === 'ended' ? 'Đã kết thúc' : 'Đang tính giảm trừ')}
                             </div>
-                            <span
-                              className={`inline-block mt-1.5 text-[9px] font-bold px-1.5 py-0.5 rounded ${
-                                status === 'paused'
-                                  ? 'bg-amber-200/80 text-amber-950'
+                            <div className="flex items-center gap-1 flex-wrap mt-1.5">
+                              <span
+                                className={`inline-block text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                                  status === 'paused'
+                                    ? 'bg-amber-200/80 text-amber-950'
+                                    : status === 'ended'
+                                      ? 'bg-rose-200/80 text-rose-950'
+                                      : isOngoing
+                                        ? 'bg-emerald-200/80 text-emerald-900'
+                                        : 'bg-slate-200 text-slate-700'
+                                }`}
+                              >
+                                {status === 'paused'
+                                  ? 'Tạm ngừng'
                                   : status === 'ended'
-                                    ? 'bg-rose-200/80 text-rose-950'
+                                    ? 'Kết thúc'
                                     : isOngoing
-                                      ? 'bg-emerald-200/80 text-emerald-900'
-                                      : 'bg-slate-200 text-slate-700'
-                              }`}
-                            >
-                              {status === 'paused'
-                                ? 'Tạm ngừng'
-                                : status === 'ended'
-                                  ? 'Kết thúc'
-                                  : isOngoing
-                                    ? 'Hiện hành'
-                                    : 'Giai đoạn trước'}
-                            </span>
+                                      ? 'Hiện hành'
+                                      : 'Giai đoạn trước'}
+                              </span>
+                              {isOverlap && (
+                                <span className="inline-block text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-200 text-amber-950">
+                                  Trùng thời gian
+                                </span>
+                              )}
+                            </div>
                           </div>
                         );
                       })}

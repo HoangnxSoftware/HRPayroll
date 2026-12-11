@@ -301,7 +301,8 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
 
     const search = searchTerm.toLowerCase();
     const matchSearch = e.fullName.toLowerCase().includes(search) || e.employeeCode.toLowerCase().includes(search);
-    const matchDep = filterDepartment === 'all' || e.departmentId === filterDepartment;
+    const effectiveRecord = getEffectiveWorkRecordForMonth(e, year, month);
+    const matchDep = filterDepartment === 'all' || (effectiveRecord.departmentId || e.departmentId) === filterDepartment;
     
     // Filter by shift
     let matchShift = true;
