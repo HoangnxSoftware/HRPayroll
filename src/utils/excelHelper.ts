@@ -13,6 +13,306 @@ import {
   RelationshipType
 } from '../types';
 
+export interface ParsedEmployeeImportRow {
+  rowIndex: number; // Số dòng trên Excel (1-based)
+  selected: boolean;
+  data: Partial<Employee>;
+  rawValues: {
+    gender: string;
+    department: string;
+    position: string;
+    workStatus: string;
+    salaryBasis: string;
+  };
+  matchStatus: {
+    genderMatched: boolean;
+    departmentMatched: boolean;
+    positionMatched: boolean;
+    workStatusMatched: boolean;
+    salaryBasisMatched: boolean;
+  };
+}
+
+const normalizeExcelKey = (val: unknown): string => {
+  return String(val ?? '')
+    .normalize('NFC')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+};
+
+const stripViAccents = (val: string): string => {
+  return val
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D');
+};
+
+const cleanHeaderKey = (val: unknown): string => {
+  return stripViAccents(normalizeExcelKey(val))
+    .replace(/[*():/\\[\]-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+const setWorksheetTextColumns = (worksheet: XLSX.WorkSheet, headerNames: string[]) => {
+  if (!worksheet['!ref']) return;
+  const range = XLSX.utils.decode_range(worksheet['!ref']);
+  const targetCols = new Set<number>();
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    const headerCell = worksheet[XLSX.utils.encode_cell({ r: 0, c })];
+    const headerText = String(headerCell?.v ?? '').trim();
+    if (headerNames.includes(headerText)) {
+      targetCols.add(c);
+    }
+  }
+  for (let r = 1; r <= range.e.r; r++) {
+    targetCols.forEach(c => {
+      const addr = XLSX.utils.encode_cell({ r, c });
+      const cell = worksheet[addr];
+      if (cell && cell.v !== undefined && cell.v !== null) {
+        cell.t = 's';
+        cell.v = String(cell.v);
+        cell.z = '@';
+      }
+    });
+  }
+};
+
+const parseExcelDate = (rawVal: unknown, formattedVal: unknown, fallback: string): string => {
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    return rawVal.toISOString().slice(0, 10);
+  }
+  if (typeof rawVal === 'number' && rawVal > 1000 && rawVal < 100000) {
+    const utcDays = Math.floor(rawVal - 25569);
+    const d = new Date(utcDays * 86400 * 1000);
+    if (!isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 10);
+    }
+  }
+  const str = String(formattedVal || rawVal || '').trim();
+  if (!str) return fallback;
+
+  const ymd = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (ymd) {
+    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+  }
+  const dmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  return fallback;
+};
+
+const parseExcelGender = (raw: string): { value: 'Nam' | 'Nữ' | 'Khác'; matched: boolean } => {
+  const cleaned = stripViAccents(normalizeExcelKey(raw));
+  if (!cleaned) return { value: 'Nam', matched: true };
+  if (['nam', 'male', 'm', 'trai', 'ong', '1'].includes(cleaned)) {
+    return { value: 'Nam', matched: true };
+  }
+  if (['nu', 'female', 'f', 'gai', 'ba', 'chi', '0', '2'].includes(cleaned)) {
+    return { value: 'Nữ', matched: true };
+  }
+  if (['khac', 'other', 'kh'].includes(cleaned)) {
+    return { value: 'Khác', matched: true };
+  }
+  return { value: 'Nam', matched: false };
+};
+
+const matchExcelDepartment = (
+  raw: string,
+  departments: Department[]
+): { departmentId: string; matched: boolean } => {
+  const trimmed = normalizeExcelKey(raw);
+  if (!trimmed) {
+    return { departmentId: departments[0]?.id || '', matched: departments.length > 0 };
+  }
+  const noAccent = stripViAccents(trimmed);
+  const noPrefix = noAccent.replace(/^phong\s+/, '').trim();
+
+  // 1. Khớp chính xác id, code, name hoặc "name (code)"
+  const exact = departments.find(d => {
+    const idNorm = normalizeExcelKey(d.id);
+    const codeNorm = normalizeExcelKey(d.code);
+    const nameNorm = normalizeExcelKey(d.name);
+    const nameWithCode = `${nameNorm} (${codeNorm})`;
+    return (
+      idNorm === trimmed ||
+      codeNorm === trimmed ||
+      nameNorm === trimmed ||
+      nameWithCode === trimmed
+    );
+  });
+  if (exact) return { departmentId: exact.id, matched: true };
+
+  // 2. Khớp không dấu chính xác
+  const accentExact = departments.find(d => {
+    const codeNoAcc = stripViAccents(normalizeExcelKey(d.code));
+    const nameNoAcc = stripViAccents(normalizeExcelKey(d.name));
+    const nameNoPrefix = nameNoAcc.replace(/^phong\s+/, '').trim();
+    const withCodeNoAcc = `${nameNoAcc} (${codeNoAcc})`;
+    return (
+      codeNoAcc === noAccent ||
+      nameNoAcc === noAccent ||
+      nameNoPrefix === noPrefix ||
+      withCodeNoAcc === noAccent
+    );
+  });
+  if (accentExact) return { departmentId: accentExact.id, matched: true };
+
+  // 3. Khớp chứa từ khóa (bỏ qua tiền tố "Phòng ")
+  const partial = departments.find(d => {
+    const nameNoAcc = stripViAccents(normalizeExcelKey(d.name));
+    const nameNoPrefix = nameNoAcc.replace(/^phong\s+/, '').trim();
+    return (
+      (noPrefix.length >= 2 && (nameNoPrefix.includes(noPrefix) || noPrefix.includes(nameNoPrefix))) ||
+      (noAccent.length >= 2 && (nameNoAcc.includes(noAccent) || noAccent.includes(nameNoAcc)))
+    );
+  });
+  if (partial) return { departmentId: partial.id, matched: true };
+
+  return { departmentId: '', matched: false };
+};
+
+const matchExcelPosition = (
+  raw: string,
+  positions: Position[]
+): { positionId: string; matched: boolean } => {
+  const trimmed = normalizeExcelKey(raw);
+  if (!trimmed) {
+    return { positionId: positions[0]?.id || '', matched: positions.length > 0 };
+  }
+  const noAccent = stripViAccents(trimmed);
+
+  // 1. Khớp chính xác id, code, name hoặc "name (code)"
+  const exact = positions.find(p => {
+    const idNorm = normalizeExcelKey(p.id);
+    const codeNorm = normalizeExcelKey(p.code);
+    const nameNorm = normalizeExcelKey(p.name);
+    const nameWithCode = `${nameNorm} (${codeNorm})`;
+    return (
+      idNorm === trimmed ||
+      codeNorm === trimmed ||
+      nameNorm === trimmed ||
+      nameWithCode === trimmed
+    );
+  });
+  if (exact) return { positionId: exact.id, matched: true };
+
+  // 2. Khớp không dấu chính xác
+  const accentExact = positions.find(p => {
+    const codeNoAcc = stripViAccents(normalizeExcelKey(p.code));
+    const nameNoAcc = stripViAccents(normalizeExcelKey(p.name));
+    const withCodeNoAcc = `${nameNoAcc} (${codeNoAcc})`;
+    return (
+      codeNoAcc === noAccent ||
+      nameNoAcc === noAccent ||
+      withCodeNoAcc === noAccent
+    );
+  });
+  if (accentExact) return { positionId: accentExact.id, matched: true };
+
+  // 3. Khớp chứa từ khóa
+  const partial = positions.find(p => {
+    const nameNoAcc = stripViAccents(normalizeExcelKey(p.name));
+    return noAccent.length >= 2 && (nameNoAcc.includes(noAccent) || noAccent.includes(nameNoAcc));
+  });
+  if (partial) return { positionId: partial.id, matched: true };
+
+  return { positionId: '', matched: false };
+};
+
+const parseExcelWorkStatus = (
+  raw: string
+): { workStatus: Employee['workStatus']; matched: boolean } => {
+  const cleaned = stripViAccents(normalizeExcelKey(raw));
+  if (!cleaned) return { workStatus: 'active', matched: true };
+
+  if (
+    ['active', 'dang lam viec', 'dang lam', 'chinh thuc', 'lam viec', 'con lam', 'hoat dong', 'chinh thuc (dang lam viec)'].includes(cleaned) ||
+    cleaned.includes('dang lam') ||
+    cleaned.includes('chinh thuc')
+  ) {
+    return { workStatus: 'active', matched: true };
+  }
+  if (
+    ['probation', 'thu viec', 'hoc viec', 'thuc tap'].includes(cleaned) ||
+    cleaned.includes('thu viec') ||
+    cleaned.includes('thuc tap')
+  ) {
+    return { workStatus: 'probation', matched: true };
+  }
+  if (
+    ['resigned', 'da nghi viec', 'nghi viec', 'thoi viec', 'da nghi'].includes(cleaned) ||
+    cleaned.includes('nghi viec') ||
+    cleaned.includes('thoi viec')
+  ) {
+    return { workStatus: 'resigned', matched: true };
+  }
+  if (
+    ['transferred', 'dieu chuyen', 'dieu chuyen cong tac', 'chuyen cong tac'].includes(cleaned) ||
+    cleaned.includes('dieu chuyen') ||
+    cleaned.includes('chuyen cong tac')
+  ) {
+    return { workStatus: 'transferred', matched: true };
+  }
+  if (
+    ['maternity', 'nghi thai san', 'thai san'].includes(cleaned) ||
+    cleaned.includes('thai san')
+  ) {
+    return { workStatus: 'maternity', matched: true };
+  }
+  return { workStatus: 'active', matched: false };
+};
+
+const parseExcelSalaryBasis = (
+  raw: string
+): { salaryBasis: Employee['salaryBasis']; matched: boolean; parsedPercent?: number } => {
+  const cleaned = stripViAccents(normalizeExcelKey(raw));
+  if (!cleaned) return { salaryBasis: 'monthly', matched: true };
+
+  if (
+    ['monthly', 'luong thang', 'luong thang co dinh', 'theo thang', 'co dinh', 'thang'].includes(cleaned) ||
+    cleaned.includes('luong thang') ||
+    cleaned.includes('theo thang')
+  ) {
+    return { salaryBasis: 'monthly', matched: true };
+  }
+  if (
+    ['daily', 'theo ngay cong', 'theo ngay cong thuc te', 'luong theo ngay cong', 'luong theo ngay cong thuc te', 'ngay cong', 'theo ngay'].includes(cleaned) ||
+    cleaned.includes('ngay cong') ||
+    cleaned.includes('theo ngay')
+  ) {
+    return { salaryBasis: 'daily', matched: true };
+  }
+  if (
+    ['hourly', 'theo gio', 'luong theo gio', 'luong theo gio lam viec', 'gio'].includes(cleaned) ||
+    cleaned.includes('theo gio') ||
+    cleaned.includes('hourly')
+  ) {
+    return { salaryBasis: 'hourly', matched: true };
+  }
+  if (
+    ['percent', 'theo %', 'theo phan tram', 'kpi', '%', 'theo % kpi'].includes(cleaned) ||
+    cleaned.includes('%') ||
+    cleaned.includes('kpi') ||
+    cleaned.includes('phan tram') ||
+    cleaned.includes('hieu qua')
+  ) {
+    const pctMatch = cleaned.match(/(\d+(?:\.\d+)?)\s*%/);
+    const parsedPercent = pctMatch ? Number(pctMatch[1]) : undefined;
+    return { salaryBasis: 'percent', matched: true, parsedPercent };
+  }
+  if (
+    ['department', 'theo bo phan', 'luong theo bo phan', 'bo phan'].includes(cleaned) ||
+    cleaned.includes('bo phan')
+  ) {
+    return { salaryBasis: 'department', matched: true };
+  }
+  return { salaryBasis: 'monthly', matched: false };
+};
+
 /**
  * Xuất danh sách nhân viên ra Excel
  */
@@ -45,15 +345,18 @@ export const exportEmployeesToExcel = (
     'Ngày Vào Làm': emp.startDate,
     'Hình Thức Lương': emp.salaryBasis === 'monthly' ? 'Lương tháng' :
                        emp.salaryBasis === 'daily' ? 'Theo ngày công' :
+                       emp.salaryBasis === 'hourly' ? 'Theo giờ' :
                        emp.salaryBasis === 'percent' ? 'Theo %' : 'Theo bộ phận',
     'Lương Cơ Bản (VNĐ)': emp.baseSalary,
     '% Lương': emp.salaryPercent || 100,
+    'Đơn Giá Giờ': emp.hourlyRate || 0,
     'Số Tài Khoản': emp.bankAccount || '',
     'Ngân Hàng': emp.bankName || '',
     'Mã Số Thuế': emp.taxId || ''
   }));
 
   const worksheet = XLSX.utils.json_to_sheet(data);
+  setWorksheetTextColumns(worksheet, ['Số CCCD', 'Số Điện Thoại', 'Số Tài Khoản', 'Mã Số Thuế']);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, 'Danh_Sach_Nhan_Vien');
   XLSX.writeFile(workbook, `Danh_Sach_Nhan_Vien_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -65,7 +368,7 @@ export const exportEmployeesToExcel = (
 export const downloadEmployeeTemplate = () => {
   const sample = [
     {
-      'Mã Nhân Viên': 'NV-0001',
+      'Mã Nhân Viên': 'NV-1234',
       'Họ và Tên': 'Nguyễn Văn A',
       'Giới Tính': 'Nam',
       'Quốc Tịch': 'Việt Nam',
@@ -82,21 +385,50 @@ export const downloadEmployeeTemplate = () => {
       'Ngày Vào Làm': '2022-01-01',
       'Hình Thức Lương': 'Lương tháng',
       'Lương Cơ Bản': 15000000,
+      '% Lương': 100,
       'Số Tài Khoản': '190288889999',
       'Ngân Hàng': 'Vietcombank',
-      'Mã Số Thuế': '8012345678'
+      'Mã Số Thuế': '001090001234'
+    },
+    {
+      'Mã Nhân Viên': 'NV-5678',
+      'Họ và Tên': 'Trần Thị B',
+      'Giới Tính': 'Nữ',
+      'Quốc Tịch': 'Việt Nam',
+      'Số CCCD': '001195005678',
+      'Ngày Sinh': '1995-08-12',
+      'Ngày Cấp': '2022-03-10',
+      'Nơi Cấp': 'Cục Cảnh sát QLHC về TTXH',
+      'Địa Chỉ': 'TP. Hồ Chí Minh',
+      'Số Điện Thoại': '0987654321',
+      'Email': 'tranthib@gmail.com',
+      'Phòng Ban': 'Phòng Kinh doanh & Marketing',
+      'Chức Vụ': 'Chuyên viên Kinh doanh',
+      'Trạng Thái': 'Thử việc',
+      'Ngày Vào Làm': '2026-09-01',
+      'Hình Thức Lương': 'Theo ngày công',
+      'Lương Cơ Bản': 12000000,
+      '% Lương': 85,
+      'Số Tài Khoản': '190366667777',
+      'Ngân Hàng': 'Techcombank',
+      'Mã Số Thuế': '001195005678'
     }
   ];
   const ws = XLSX.utils.json_to_sheet(sample);
+  setWorksheetTextColumns(ws, ['Số CCCD', 'Số Điện Thoại', 'Số Tài Khoản', 'Mã Số Thuế']);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Mau_Nhap_Nhan_Vien');
   XLSX.writeFile(wb, 'Mau_Nhap_Nhan_Vien.xlsx');
 };
 
 /**
- * Đọc file Excel import nhân viên
+ * Đọc file Excel import nhân viên (hỗ trợ đối chiếu Giới tính, Phòng ban, Chức vụ, Trạng thái, Hình thức lương & chuẩn bị dữ liệu kiểm tra trước khi tải lên)
  */
-export const readEmployeeExcel = async (file: File): Promise<Partial<Employee>[]> => {
+export const readEmployeeExcel = async (
+  file: File,
+  departments: Department[] = [],
+  positions: Position[] = []
+): Promise<ParsedEmployeeImportRow[]> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -105,30 +437,174 @@ export const readEmployeeExcel = async (file: File): Promise<Partial<Employee>[]
         const workbook = XLSX.read(data, { type: 'array' });
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
-        const json = XLSX.utils.sheet_to_json<any>(worksheet);
 
-        const employees: Partial<Employee>[] = json.map((row, index) => ({
-          employeeCode: row['Mã Nhân Viên'] || `NV-${1000 + index}`,
-          fullName: row['Họ và Tên'] || 'Chưa đặt tên',
-          gender: row['Giới Tính'] || 'Nam',
-          nationality: row['Quốc Tịch'] || 'Việt Nam',
-          idCardNumber: String(row['Số CCCD'] || ''),
-          birthDate: row['Ngày Sinh'] || '1995-01-01',
-          issueDate: row['Ngày Cấp'] || '2021-01-01',
-          issuePlace: row['Nơi Cấp'] || 'Cục Cảnh sát QLHC về TTXH',
-          address: row['Địa Chỉ'] || '',
-          phoneNumber: String(row['Số Điện Thoại'] || ''),
-          email: row['Email'] || '',
-          workStatus: 'active',
-          startDate: row['Ngày Vào Làm'] || '2024-01-01',
-          salaryBasis: 'monthly',
-          baseSalary: Number(String(row['Lương Cơ Bản'] || row['Lương Cơ Bản (VNĐ)'] || 10000000).replace(/\D/g, '')),
-          bankAccount: String(row['Số Tài Khoản'] || ''),
-          bankName: row['Ngân Hàng'] || '',
-          taxId: String(row['Mã Số Thuế'] || '')
-        }));
+        // Tự động phát hiện dòng tiêu đề trong 10 dòng đầu
+        const matrix = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '' });
+        let headerRowIdx = 0;
+        const headerHints = ['ho va ten', 'ho ten', 'so cccd', 'cccd', 'ma nhan vien', 'ma nv', 'phong ban', 'chuc vu'];
+        for (let r = 0; r < Math.min(matrix.length, 10); r++) {
+          const rowCells = (matrix[r] || []).map(cell => cleanHeaderKey(cell));
+          const hitCount = rowCells.filter(c => headerHints.some(h => c.includes(h))).length;
+          if (hitCount >= 2) {
+            headerRowIdx = r;
+            break;
+          }
+        }
 
-        resolve(employees);
+        const jsonRaw = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { range: headerRowIdx, raw: true, defval: '' });
+        const jsonFormatted = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { range: headerRowIdx, raw: false, defval: '' });
+
+        const extractField = (
+          rawRow: Record<string, any>,
+          fmtRow: Record<string, any>,
+          aliases: string[],
+          preferFormatted = false
+        ): { raw: any; formatted: string } => {
+          const rawKeys = Object.keys(rawRow);
+          const findMatchingKey = (targetAliases: string[]) => {
+            // 1. Khớp chính xác theo normalizeExcelKey
+            for (const alias of targetAliases) {
+              const aliasNorm = normalizeExcelKey(alias);
+              const k = rawKeys.find(rk => normalizeExcelKey(rk) === aliasNorm);
+              if (k !== undefined) return k;
+            }
+            // 2. Khớp không dấu & loại bỏ ký tự đặc biệt
+            for (const alias of targetAliases) {
+              const aliasClean = cleanHeaderKey(alias);
+              const k = rawKeys.find(rk => cleanHeaderKey(rk) === aliasClean);
+              if (k !== undefined) return k;
+            }
+            return undefined;
+          };
+
+          const matchedKey = findMatchingKey(aliases);
+          if (!matchedKey) return { raw: '', formatted: '' };
+
+          const rawVal = rawRow[matchedKey];
+          const fmtVal = fmtRow?.[matchedKey];
+          const fmtStr = fmtVal !== undefined && fmtVal !== null ? String(fmtVal).trim() : '';
+          const rawStr = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
+
+          if (preferFormatted) {
+            // Tránh lấy dạng 1.09E+11 từ formatted nếu raw là chuỗi số đầy đủ, ngược lại ưu tiên formatted để giữ số 0 đầu
+            const usableFmt = fmtStr && !/e\+/i.test(fmtStr) ? fmtStr : rawStr;
+            return { raw: rawVal, formatted: usableFmt };
+          }
+          return { raw: rawVal, formatted: fmtStr || rawStr };
+        };
+
+        const parsedRows: ParsedEmployeeImportRow[] = [];
+
+        jsonRaw.forEach((rawRow, index) => {
+          const fmtRow = jsonFormatted[index] || {};
+          const allEmpty = Object.values(rawRow).every(v => String(v ?? '').trim() === '');
+          if (allEmpty) return;
+
+          const empCodeField = extractField(rawRow, fmtRow, ['Mã Nhân Viên', 'Mã NV', 'MNV', 'Mã Số NV'], true);
+          const fullNameField = extractField(rawRow, fmtRow, ['Họ và Tên', 'Họ Tên', 'Họ và Tên NLĐ', 'Họ và Tên Nhân Viên', 'Tên Nhân Viên']);
+          const genderField = extractField(rawRow, fmtRow, ['Giới Tính', 'Phái', 'Gender']);
+          const nationalityField = extractField(rawRow, fmtRow, ['Quốc Tịch', 'Nationality']);
+          const cccdField = extractField(
+            rawRow,
+            fmtRow,
+            ['Số CCCD', 'CCCD', 'Số Căn Cước', 'Số CCCD / MST TNCN', 'Số CCCD / MST', 'CMND/CCCD', 'CCCD/CMND', 'CMND'],
+            true
+          );
+          const birthDateField = extractField(rawRow, fmtRow, ['Ngày Sinh', 'Sinh Nhật']);
+          const issueDateField = extractField(rawRow, fmtRow, ['Ngày Cấp', 'Ngày Cấp CCCD']);
+          const issuePlaceField = extractField(rawRow, fmtRow, ['Nơi Cấp', 'Nơi Cấp CCCD']);
+          const addressField = extractField(rawRow, fmtRow, ['Địa Chỉ', 'Địa Chỉ Thường Trú', 'Quê Quán']);
+          const phoneField = extractField(rawRow, fmtRow, ['Số Điện Thoại', 'SĐT', 'Điện Thoại', 'Di Động'], true);
+          const emailField = extractField(rawRow, fmtRow, ['Email', 'Thư Điện Tử']);
+          const departmentField = extractField(rawRow, fmtRow, ['Phòng Ban', 'Bộ Phận', 'Đơn Vị', 'Mã Phòng Ban', 'Phòng']);
+          const positionField = extractField(rawRow, fmtRow, ['Chức Vụ', 'Chức Danh', 'Vị Trí', 'Mã Chức Vụ']);
+          const statusField = extractField(rawRow, fmtRow, ['Trạng Thái', 'Trạng Thái Công Việc', 'Trạng Thái Làm Việc', 'Tình Trạng']);
+          const startDateField = extractField(rawRow, fmtRow, ['Ngày Vào Làm', 'Ngày Vào', 'Ngày Nhận Việc']);
+          const salaryBasisField = extractField(rawRow, fmtRow, ['Hình Thức Lương', 'Hình Thức Tính Lương', 'Hình Thức Trả Lương', 'Cách Tính Lương']);
+          const baseSalaryField = extractField(rawRow, fmtRow, ['Lương Cơ Bản', 'Lương Cơ Bản (VNĐ)', 'Lương Cơ Bản / HĐ', 'Lương HĐ', 'Mức Lương']);
+          const salaryPercentField = extractField(rawRow, fmtRow, ['% Lương', 'Phần Trăm Lương', 'Tỷ Lệ Hưởng Lương', 'Tỷ Lệ Lương']);
+          const hourlyRateField = extractField(rawRow, fmtRow, ['Đơn Giá Giờ', 'Đơn Giá Lương / Giờ', 'Lương Giờ']);
+          const bankAccField = extractField(rawRow, fmtRow, ['Số Tài Khoản', 'STK', 'Số TK', 'Tài Khoản Ngân Hàng'], true);
+          const bankNameField = extractField(rawRow, fmtRow, ['Ngân Hàng', 'Tên Ngân Hàng']);
+          const taxIdField = extractField(rawRow, fmtRow, ['Mã Số Thuế', 'MST', 'MST TNCN'], true);
+
+          const cleanCccd = cccdField.formatted.replace(/^['"`]+/, '').replace(/\s+/g, '').trim();
+          const genderRes = parseExcelGender(genderField.formatted);
+          const depRes = matchExcelDepartment(departmentField.formatted, departments);
+          const posRes = matchExcelPosition(positionField.formatted, positions);
+          const statusRes = parseExcelWorkStatus(statusField.formatted);
+          const salaryBasisRes = parseExcelSalaryBasis(salaryBasisField.formatted);
+
+          const rawSalaryNum = typeof baseSalaryField.raw === 'number'
+            ? Math.round(baseSalaryField.raw)
+            : Number(String(baseSalaryField.formatted || '0').replace(/[^\d]/g, '')) || 0;
+          const baseSalaryVal = String(baseSalaryField.formatted || baseSalaryField.raw || '').trim() !== ''
+            ? rawSalaryNum
+            : 10000000;
+
+          const rawPctStr = String(salaryPercentField.formatted || salaryPercentField.raw || '').trim();
+          const parsedPct = rawPctStr
+            ? Number(rawPctStr.replace(/[^\d.]/g, '')) || 100
+            : (salaryBasisRes.parsedPercent ?? 100);
+
+          const rawHourly = typeof hourlyRateField.raw === 'number'
+            ? Math.round(hourlyRateField.raw)
+            : Number(String(hourlyRateField.formatted || '0').replace(/[^\d]/g, '')) || 0;
+
+          let empCode = empCodeField.formatted.replace(/^['"`]+/, '').trim();
+          if (!empCode) {
+            const matchedPos = positions.find(p => p.id === posRes.positionId);
+            const last4 = cleanCccd.replace(/\D/g, '').slice(-4);
+            empCode = matchedPos && last4.length === 4
+              ? `${matchedPos.code}-${last4}`
+              : `NV-${1000 + index}`;
+          }
+
+          parsedRows.push({
+            rowIndex: headerRowIdx + index + 2,
+            selected: true,
+            data: {
+              employeeCode: empCode,
+              fullName: fullNameField.formatted,
+              gender: genderRes.value,
+              nationality: nationalityField.formatted || 'Việt Nam',
+              idCardNumber: cleanCccd,
+              birthDate: parseExcelDate(birthDateField.raw, birthDateField.formatted, '1995-01-01'),
+              issueDate: parseExcelDate(issueDateField.raw, issueDateField.formatted, '2021-01-01'),
+              issuePlace: issuePlaceField.formatted || 'Cục Cảnh sát QLHC về TTXH',
+              address: addressField.formatted,
+              phoneNumber: phoneField.formatted.replace(/^['"`]+/, '').trim(),
+              email: emailField.formatted,
+              departmentId: depRes.departmentId,
+              positionId: posRes.positionId,
+              workStatus: statusRes.workStatus,
+              startDate: parseExcelDate(startDateField.raw, startDateField.formatted, new Date().toISOString().slice(0, 10)),
+              salaryBasis: salaryBasisRes.salaryBasis,
+              baseSalary: baseSalaryVal,
+              salaryPercent: parsedPct,
+              hourlyRate: rawHourly || (salaryBasisRes.salaryBasis === 'hourly' ? 50000 : 0),
+              bankAccount: bankAccField.formatted.replace(/^['"`]+/, '').trim(),
+              bankName: bankNameField.formatted,
+              taxId: taxIdField.formatted.replace(/^['"`]+/, '').trim() || cleanCccd
+            },
+            rawValues: {
+              gender: genderField.formatted,
+              department: departmentField.formatted,
+              position: positionField.formatted,
+              workStatus: statusField.formatted,
+              salaryBasis: salaryBasisField.formatted
+            },
+            matchStatus: {
+              genderMatched: genderRes.matched,
+              departmentMatched: depRes.matched,
+              positionMatched: posRes.matched,
+              workStatusMatched: statusRes.matched,
+              salaryBasisMatched: salaryBasisRes.matched
+            }
+          });
+        });
+
+        resolve(parsedRows);
       } catch (err) {
         reject(err);
       }
@@ -416,6 +892,94 @@ export const exportAnnualTaxReportToExcel = (
   XLSX.writeFile(wb, `Bao_Cao_Quyet_Toan_Thue_TNCN_Ca_Nam_${year}.xlsx`);
 };
 
+export interface ParsedDependentImportRow {
+  rowIndex: number;
+  selected: boolean;
+  employeeCccd: string;
+  employeeCodeFromExcel: string;
+  employeeNameFromExcel: string;
+  employeeId: string;
+  employeeMatchedByCccd: boolean;
+  fullName: string;
+  taxCodeOrId: string;
+  relationship: RelationshipType;
+  relationshipMatched: boolean;
+  rawRelationship: string;
+  birthDate: string;
+  startDate: string;
+  endDate: string;
+  deductionAmount: number;
+  note: string;
+}
+
+const parseExcelMonthKey = (rawVal: unknown, formattedVal: unknown, fallback: string): string => {
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    return rawVal.toISOString().slice(0, 7);
+  }
+  if (typeof rawVal === 'number' && rawVal > 1000 && rawVal < 100000) {
+    const utcDays = Math.floor(rawVal - 25569);
+    const d = new Date(utcDays * 86400 * 1000);
+    if (!isNaN(d.getTime())) {
+      return d.toISOString().slice(0, 7);
+    }
+  }
+  const str = String(formattedVal || rawVal || '').trim();
+  if (!str) return fallback;
+  const lower = stripViAccents(normalizeExcelKey(str));
+  if (['hien tai', 'nay', 'den nay', 'dang ap dung'].includes(lower)) return '';
+
+  const ym = str.match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/);
+  if (ym) return `${ym[1]}-${ym[2].padStart(2, '0')}`;
+
+  const my = str.match(/^(\d{1,2})[-/](\d{4})$/);
+  if (my) return `${my[2]}-${my[1].padStart(2, '0')}`;
+
+  const dmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}`;
+
+  return fallback;
+};
+
+const parseDependentRelationship = (
+  raw: string
+): { value: RelationshipType; matched: boolean } => {
+  const cleaned = stripViAccents(normalizeExcelKey(raw));
+  if (!cleaned) return { value: 'Con đẻ/Con nuôi', matched: true };
+
+  const validRels: RelationshipType[] = [
+    'Con đẻ/Con nuôi',
+    'Vợ/Chồng',
+    'Cha mẹ ruột',
+    'Cha mẹ vợ/chồng',
+    'Người không nơi nương tựa',
+    'Khác'
+  ];
+
+  const exact = validRels.find(r => stripViAccents(normalizeExcelKey(r)) === cleaned);
+  if (exact) return { value: exact, matched: true };
+
+  if (cleaned.includes('con') && !cleaned.includes('vo/chong') && !cleaned.includes('chong') && !cleaned.includes('vo')) {
+    return { value: 'Con đẻ/Con nuôi', matched: true };
+  }
+  if (cleaned === 'vo' || cleaned === 'chong' || cleaned.includes('vo/chong') || cleaned.includes('vo chong')) {
+    return { value: 'Vợ/Chồng', matched: true };
+  }
+  if (cleaned.includes('vo/chong') || cleaned.includes('vo chong') || cleaned.includes('ben vo') || cleaned.includes('ben chong') || cleaned.includes('cha me vo') || cleaned.includes('cha me chong') || cleaned.includes('bo me vo') || cleaned.includes('bo me chong')) {
+    return { value: 'Cha mẹ vợ/chồng', matched: true };
+  }
+  if (cleaned.includes('cha me') || cleaned.includes('bo me') || cleaned.includes('cha de') || cleaned.includes('me de') || cleaned === 'cha' || cleaned === 'me' || cleaned === 'bo') {
+    return { value: 'Cha mẹ ruột', matched: true };
+  }
+  if (cleaned.includes('nuong tua')) {
+    return { value: 'Người không nơi nương tựa', matched: true };
+  }
+  if (cleaned === 'khac') {
+    return { value: 'Khác', matched: true };
+  }
+
+  return { value: 'Con đẻ/Con nuôi', matched: false };
+};
+
 /**
  * Tải file Excel mẫu danh sách người phụ thuộc
  */
@@ -429,9 +993,9 @@ export const downloadDependentTemplate = () => {
       'Số Định Danh / CCCD / MST NPT': '001216009823',
       'Mối Quan Hệ': 'Con đẻ/Con nuôi',
       'Ngày Sinh': '2016-06-18',
-      'Tháng Bắt Đầu Giảm Trừ': '2024-01',
+      'Tháng Bắt Đầu Giảm Trừ': '2026-01',
       'Tháng Kết Thúc Giảm Trừ': '',
-      'Mức Giảm Trừ': 4400000,
+      'Mức Giảm Trừ': 6200000,
       'Ghi Chú': 'Con trai đầu'
     },
     {
@@ -442,25 +1006,27 @@ export const downloadDependentTemplate = () => {
       'Số Định Danh / CCCD / MST NPT': '001220005412',
       'Mối Quan Hệ': 'Con đẻ/Con nuôi',
       'Ngày Sinh': '2020-09-02',
-      'Tháng Bắt Đầu Giảm Trừ': '2024-01',
+      'Tháng Bắt Đầu Giảm Trừ': '2026-01',
       'Tháng Kết Thúc Giảm Trừ': '',
-      'Mức Giảm Trừ': 4400000,
+      'Mức Giảm Trừ': 6200000,
       'Ghi Chú': 'Con gái thứ hai'
     }
   ];
   const ws = XLSX.utils.json_to_sheet(sample);
+  setWorksheetTextColumns(ws, ['Số CCCD Người Lao Động', 'Số Định Danh / CCCD / MST NPT']);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Mau_Nguoi_Phu_Thuoc');
   XLSX.writeFile(wb, 'Mau_Nhap_Nguoi_Phu_Thuoc.xlsx');
 };
 
 /**
- * Đọc file Excel import người phụ thuộc
+ * Đọc file Excel import người phụ thuộc (trả về danh sách có kiểm tra trước khi tải lên, bắt buộc Số CCCD NLĐ & Số CCCD/MST NPT)
  */
 export const readDependentExcel = async (
-  file: File, 
-  employees: Employee[]
-): Promise<Dependent[]> => {
+  file: File,
+  employees: Employee[],
+  defaultDeductionAmount = 6200000
+): Promise<ParsedDependentImportRow[]> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -469,61 +1035,166 @@ export const readDependentExcel = async (
         const workbook = XLSX.read(data, { type: 'array' });
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
-        const json = XLSX.utils.sheet_to_json<any>(worksheet);
 
-        const codeMap = new Map(employees.map(emp => [emp.employeeCode.trim().toLowerCase(), emp]));
-        const nameMap = new Map(employees.map(emp => [emp.fullName.trim().toLowerCase(), emp]));
-        const idCardMap = new Map(employees.map(emp => [emp.idCardNumber.trim(), emp]));
+        // Tự động phát hiện dòng tiêu đề trong 10 dòng đầu
+        const matrix = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '' });
+        let headerRowIdx = 0;
+        const headerHints = [
+          'nguoi phu thuoc',
+          'cccd',
+          'mst',
+          'dinh danh',
+          'moi quan he',
+          'giam tru',
+          'ma nhan vien',
+          'ma nv'
+        ];
+        for (let r = 0; r < Math.min(matrix.length, 10); r++) {
+          const rowCells = (matrix[r] || []).map(cell => cleanHeaderKey(cell));
+          const hitCount = rowCells.filter(c => headerHints.some(h => c.includes(h))).length;
+          if (hitCount >= 2) {
+            headerRowIdx = r;
+            break;
+          }
+        }
 
-        const results: Dependent[] = [];
+        const jsonRaw = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { range: headerRowIdx, raw: true, defval: '' });
+        const jsonFormatted = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { range: headerRowIdx, raw: false, defval: '' });
 
-        json.forEach((row, idx) => {
-          const empCode = String(row['Mã Nhân Viên'] || row['Mã NV'] || '').trim().toLowerCase();
-          const empName = String(row['Họ và Tên Nhân Viên'] || row['Họ Tên Nhân Viên'] || row['Họ và Tên NLĐ'] || '').trim().toLowerCase();
-          const empCard = String(
-            row['Số CCCD Người Lao Động'] || 
-            row['Số CCCD NLĐ'] || 
-            row['Số CCCD Nhân Viên'] || 
-            row['Số CCCD'] || 
-            row['CCCD NLĐ'] || 
-            row['CCCD Người Lao Động'] || 
-            row['CCCD'] || 
-            ''
-          ).trim();
+        const extractField = (
+          rawRow: Record<string, any>,
+          fmtRow: Record<string, any>,
+          aliases: string[],
+          preferFormatted = false
+        ): { raw: any; formatted: string } => {
+          const rawKeys = Object.keys(rawRow);
+          let matchedKey: string | undefined;
+          for (const alias of aliases) {
+            const aliasNorm = normalizeExcelKey(alias);
+            matchedKey = rawKeys.find(rk => normalizeExcelKey(rk) === aliasNorm);
+            if (matchedKey !== undefined) break;
+          }
+          if (matchedKey === undefined) {
+            for (const alias of aliases) {
+              const aliasClean = cleanHeaderKey(alias);
+              matchedKey = rawKeys.find(rk => cleanHeaderKey(rk) === aliasClean);
+              if (matchedKey !== undefined) break;
+            }
+          }
+          if (matchedKey === undefined) return { raw: '', formatted: '' };
 
-          const matchedEmp = (empCode ? codeMap.get(empCode) : null) || 
-                             (empCard ? idCardMap.get(empCard) : null) || 
-                             (empName ? nameMap.get(empName) : null);
-          const empId = matchedEmp ? matchedEmp.id : (employees[0]?.id || `emp-${idx}`);
+          const rawVal = rawRow[matchedKey];
+          const fmtVal = fmtRow?.[matchedKey];
+          const fmtStr = fmtVal !== undefined && fmtVal !== null ? String(fmtVal).trim() : '';
+          const rawStr = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
 
-          const depFullName = String(row['Họ và Tên Người Phụ Thuộc'] || row['Họ Tên Người Phụ Thuộc'] || row['Họ và Tên'] || '').trim();
-          if (!depFullName) return; // Bỏ qua dòng trống
+          if (preferFormatted) {
+            const usableFmt = fmtStr && !/e\+/i.test(fmtStr) ? fmtStr : rawStr;
+            return { raw: rawVal, formatted: usableFmt };
+          }
+          return { raw: rawVal, formatted: fmtStr || rawStr };
+        };
 
-          const taxCodeOrId = String(row['Số Định Danh / CCCD / MST NPT'] || row['CCCD / Mã Định Danh / MST'] || row['Mã Số Thuế NPT'] || row['Số Định Danh'] || '').trim();
-          const relStr = String(row['Mối Quan Hệ'] || 'Con đẻ/Con nuôi').trim();
-          const validRels: RelationshipType[] = [
-            'Con đẻ/Con nuôi', 'Vợ/Chồng', 'Cha mẹ ruột', 'Cha mẹ vợ/chồng', 'Người không nơi nương tựa', 'Khác'
-          ];
-          const relationship = validRels.find(r => r.toLowerCase() === relStr.toLowerCase()) || 'Con đẻ/Con nuôi';
+        const results: ParsedDependentImportRow[] = [];
 
-          const birthDate = String(row['Ngày Sinh'] || '2018-01-01').trim();
-          const startDate = String(row['Tháng Bắt Đầu Giảm Trừ'] || row['Bắt Đầu Giảm Trừ'] || '2024-01').trim();
-          const endDate = row['Tháng Kết Thúc Giảm Trừ'] || row['Kết Thúc Giảm Trừ'] ? String(row['Tháng Kết Thúc Giảm Trừ'] || row['Kết Thúc Giảm Trừ']).trim() : '';
-          const deductionRaw = row['Mức Giảm Trừ'] || row['Mức Giảm Trừ (VNĐ/tháng)'] || 4400000;
-          const deductionAmount = Number(String(deductionRaw).replace(/\D/g, '')) || 4400000;
-          const note = String(row['Ghi Chú'] || '').trim();
+        jsonRaw.forEach((rawRow, idx) => {
+          const fmtRow = jsonFormatted[idx] || {};
+          const allEmpty = Object.values(rawRow).every(v => String(v ?? '').trim() === '');
+          if (allEmpty) return;
+
+          const empCodeField = extractField(rawRow, fmtRow, ['Mã Nhân Viên', 'Mã NV', 'MNV'], true);
+          const empNameField = extractField(rawRow, fmtRow, ['Họ và Tên Nhân Viên', 'Họ Tên Nhân Viên', 'Họ và Tên NLĐ', 'Họ Tên NLĐ', 'Tên Nhân Viên']);
+          const empCccdField = extractField(
+            rawRow,
+            fmtRow,
+            [
+              'Số CCCD Người Lao Động',
+              'Số CCCD NLĐ',
+              'Số CCCD Nhân Viên',
+              'CCCD NLĐ',
+              'CCCD Người Lao Động',
+              'Số CCCD / MST NLĐ',
+              'Số CCCD'
+            ],
+            true
+          );
+
+          const depNameField = extractField(rawRow, fmtRow, [
+            'Họ và Tên Người Phụ Thuộc',
+            'Họ Tên Người Phụ Thuộc',
+            'Tên Người Phụ Thuộc',
+            'Họ và Tên NPT',
+            'Họ Tên NPT',
+            'Họ và Tên'
+          ]);
+          const depIdField = extractField(
+            rawRow,
+            fmtRow,
+            [
+              'Số Định Danh / CCCD / MST NPT',
+              'CCCD / Mã Định Danh / MST NPT',
+              'CCCD / Mã Định Danh / MST',
+              'Số CCCD / MST Người Phụ Thuộc',
+              'Số CCCD/MST NPT',
+              'Số CCCD NPT',
+              'Mã Số Thuế NPT',
+              'MST NPT',
+              'Số Định Danh'
+            ],
+            true
+          );
+          const relField = extractField(rawRow, fmtRow, ['Mối Quan Hệ', 'Quan Hệ']);
+          const birthField = extractField(rawRow, fmtRow, ['Ngày Sinh', 'Ngày Sinh NPT']);
+          const startField = extractField(rawRow, fmtRow, ['Tháng Bắt Đầu Giảm Trừ', 'Bắt Đầu Giảm Trừ', 'Từ Tháng']);
+          const endField = extractField(rawRow, fmtRow, ['Tháng Kết Thúc Giảm Trừ', 'Kết Thúc Giảm Trừ', 'Đến Tháng']);
+          const dedField = extractField(rawRow, fmtRow, ['Mức Giảm Trừ', 'Mức Giảm Trừ (VNĐ/tháng)', 'Mức Giảm Trừ (VNĐ)']);
+          const noteField = extractField(rawRow, fmtRow, ['Ghi Chú', 'Lý Do']);
+
+          const cleanEmpCccd = empCccdField.formatted.replace(/^['"`]+/, '').replace(/\s+/g, '').trim();
+          const cleanDepId = depIdField.formatted.replace(/^['"`]+/, '').replace(/\s+/g, '').trim();
+          const empCodeClean = empCodeField.formatted.replace(/^['"`]+/, '').trim();
+          const empNameClean = empNameField.formatted.trim();
+
+          // Khớp nhân viên ưu tiên theo Số CCCD NLĐ
+          const cccdMatches = cleanEmpCccd
+            ? employees.filter(emp => (emp.idCardNumber || '').trim() === cleanEmpCccd)
+            : [];
+          let matchedByCccd: Employee | undefined;
+          if (cccdMatches.length === 1) {
+            matchedByCccd = cccdMatches[0];
+          } else if (cccdMatches.length > 1) {
+            matchedByCccd =
+              cccdMatches.find(emp => empCodeClean && emp.employeeCode.trim().toLowerCase() === empCodeClean.toLowerCase()) ||
+              cccdMatches[0];
+          }
+
+          const relRes = parseDependentRelationship(relField.formatted);
+
+          const rawDedNum = typeof dedField.raw === 'number'
+            ? Math.round(dedField.raw)
+            : Number(String(dedField.formatted || '').replace(/[^\d]/g, '')) || 0;
+          const deductionAmount = String(dedField.formatted || dedField.raw || '').trim() !== '' && rawDedNum > 0
+            ? rawDedNum
+            : defaultDeductionAmount;
 
           results.push({
-            id: `dep-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-            employeeId: empId,
-            fullName: depFullName,
-            taxCodeOrId,
-            relationship,
-            birthDate,
-            startDate,
-            endDate: endDate === 'Hiện tại' ? '' : endDate,
+            rowIndex: headerRowIdx + idx + 2,
+            selected: true,
+            employeeCccd: cleanEmpCccd,
+            employeeCodeFromExcel: empCodeClean,
+            employeeNameFromExcel: empNameClean,
+            employeeId: matchedByCccd?.id || '',
+            employeeMatchedByCccd: Boolean(matchedByCccd),
+            fullName: depNameField.formatted.trim(),
+            taxCodeOrId: cleanDepId,
+            relationship: relRes.value,
+            relationshipMatched: relRes.matched,
+            rawRelationship: relField.formatted,
+            birthDate: parseExcelDate(birthField.raw, birthField.formatted, '2018-01-01'),
+            startDate: parseExcelMonthKey(startField.raw, startField.formatted, new Date().toISOString().slice(0, 7)),
+            endDate: parseExcelMonthKey(endField.raw, endField.formatted, ''),
             deductionAmount,
-            note
+            note: noteField.formatted.trim()
           });
         });
 

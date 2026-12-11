@@ -799,28 +799,35 @@ function PayrollAppContent() {
   };
 
   const handleImportEmployees = (imported: Partial<Employee>[]) => {
-    const newItems: Employee[] = imported.map((imp, idx) => ({
-      id: `emp-${Date.now()}-${idx}`,
-      employeeCode: imp.employeeCode || `NV-${1000 + idx}`,
-      fullName: imp.fullName || 'Chưa đặt tên',
-      idCardNumber: imp.idCardNumber || '',
-      birthDate: imp.birthDate || '1995-01-01',
-      issueDate: imp.issueDate || '2021-01-01',
-      issuePlace: imp.issuePlace || 'Cục Cảnh sát QLHC về TTXH',
-      address: imp.address || '',
-      phoneNumber: imp.phoneNumber || '',
-      email: imp.email || '',
-      departmentId: settings.departments[0]?.id || '',
-      positionId: settings.positions[0]?.id || '',
-      workStatus: imp.workStatus || 'active',
-      startDate: imp.startDate || '2024-01-01',
-      salaryBasis: imp.salaryBasis || 'monthly',
-      baseSalary: imp.baseSalary || 10000000,
-      salaryPercent: 100,
-      bankAccount: imp.bankAccount || '',
-      bankName: imp.bankName || 'Vietcombank',
-      taxId: imp.taxId || ''
-    }));
+    const baseTimestamp = Date.now();
+    const newItems: Employee[] = imported.map((imp, idx) => {
+      const cleanCccd = (imp.idCardNumber || '').trim();
+      return {
+        id: `emp-${baseTimestamp}-${idx}`,
+        employeeCode: imp.employeeCode || `NV-${1000 + idx}`,
+        fullName: (imp.fullName || '').trim() || 'Chưa đặt tên',
+        gender: imp.gender || 'Nam',
+        nationality: (imp.nationality || '').trim() || 'Việt Nam',
+        idCardNumber: cleanCccd,
+        birthDate: imp.birthDate || '1995-01-01',
+        issueDate: imp.issueDate || '2021-01-01',
+        issuePlace: imp.issuePlace || 'Cục Cảnh sát QLHC về TTXH',
+        address: imp.address || '',
+        phoneNumber: imp.phoneNumber || '',
+        email: imp.email || '',
+        departmentId: imp.departmentId || settings.departments[0]?.id || '',
+        positionId: imp.positionId || settings.positions[0]?.id || '',
+        workStatus: imp.workStatus || 'active',
+        startDate: imp.startDate || '2024-01-01',
+        salaryBasis: imp.salaryBasis || 'monthly',
+        baseSalary: imp.baseSalary ?? 10000000,
+        hourlyRate: imp.hourlyRate ?? (imp.salaryBasis === 'hourly' ? 50000 : 0),
+        salaryPercent: imp.salaryPercent ?? 100,
+        bankAccount: imp.bankAccount || '',
+        bankName: imp.bankName || 'Vietcombank',
+        taxId: (imp.taxId || '').trim() || cleanCccd
+      };
+    });
 
     setEmployees(prev => [...prev, ...newItems]);
   };

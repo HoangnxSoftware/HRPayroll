@@ -48,10 +48,11 @@ import {
   normalizeToMonthKey,
   syncDependentSummaryFromHistory
 } from '../utils/payrollCalculator';
-import { downloadDependentTemplate, readDependentExcel } from '../utils/excelHelper';
+import { downloadDependentTemplate, readDependentExcel, ParsedDependentImportRow } from '../utils/excelHelper';
 import * as XLSX from 'xlsx';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintDependentsModal } from '../components/PrintDependentsModal';
+import { DependentImportPreviewModal } from '../components/DependentImportPreviewModal';
 
 interface DependentsViewProps {
   dependents: Dependent[];
@@ -90,6 +91,15 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
   const [editingDep, setEditingDep] = useState<Dependent | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [viewNotice, setViewNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [importPreviewState, setImportPreviewState] = useState<{
+    isOpen: boolean;
+    fileName: string;
+    rows: ParsedDependentImportRow[];
+  }>({
+    isOpen: false,
+    fileName: '',
+    rows: []
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState<Partial<Dependent>>({
@@ -728,6 +738,20 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     });
 
     const ws = XLSX.utils.json_to_sheet(rows);
+    if (ws['!ref']) {
+      const range = XLSX.utils.decode_range(ws['!ref']);
+      for (let r = 1; r <= range.e.r; r++) {
+        [2, 5].forEach(c => {
+          const addr = XLSX.utils.encode_cell({ r, c });
+          const cell = ws[addr];
+          if (cell && cell.v !== undefined && cell.v !== null) {
+            cell.t = 's';
+            cell.v = String(cell.v);
+            cell.z = '@';
+          }
+        });
+      }
+    }
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Nguoi_Phu_Thuoc');
     XLSX.writeFile(wb, `Danh_Sach_Nguoi_Phu_Thuoc_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -800,36 +824,32 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     if (!file) return;
 
     try {
-      const imported = await readDependentExcel(file, employees);
-      if (imported.length === 0) {
+      const parsedRows = await readDependentExcel(file, employees, defaultDeduction);
+      if (parsedRows.length === 0) {
         showTempNotice('error', 'File không có dữ liệu người phụ thuộc hoặc không đúng định dạng!');
         return;
       }
-      const enriched = imported.map(item => ({
-        ...item,
-        deductionHistory: [
-          {
-            id: `dh-${item.id}-imp`,
-            fromMonth: normalizeToMonthKey(item.startDate) || currentWorkingMonthKey,
-            toMonth: item.endDate ? normalizeToMonthKey(item.endDate) : '',
-            deductionAmount: item.deductionAmount || defaultDeduction,
-            status: 'active' as const,
-            note: item.note || 'Nhập từ Excel'
-          }
-        ]
-      }));
-
-      if (onBatchAddDependents) {
-        onBatchAddDependents(enriched);
-      } else {
-        enriched.forEach(item => onAddDependent(item));
-      }
-      showTempNotice('success', `Đã nhập thành công ${enriched.length} người phụ thuộc từ file Excel!`);
+      setImportPreviewState({
+        isOpen: true,
+        fileName: file.name,
+        rows: parsedRows
+      });
     } catch (err: any) {
-      showTempNotice('error', `Lỗi khi đọc file Excel người phụ thuộc: ${err.message}`);
+      showTempNotice('error', `Lỗi khi đọc file Excel người phụ thuộc: ${err?.message || 'Định dạng không hợp lệ'}`);
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleConfirmImportFromPreview = (validDependents: Dependent[]) => {
+    if (validDependents.length === 0) return;
+    if (onBatchAddDependents) {
+      onBatchAddDependents(validDependents);
+    } else {
+      validDependents.forEach(item => onAddDependent(item));
+    }
+    setImportPreviewState({ isOpen: false, fileName: '', rows: [] });
+    showTempNotice('success', `Đã nhập thành công ${validDependents.length} người phụ thuộc từ file Excel!`);
   };
 
   // ====== TÍNH TOÁN DỮ LIỆU TAB 2: QUÁ TRÌNH TÍNH GIẢM TRỪ 12 THÁNG ======
@@ -3155,6 +3175,18 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
           settings={settings}
         />
       )}
+
+      {/* Modal Kiểm tra thông tin Người phụ thuộc trước khi tải lên từ Excel */}
+      <DependentImportPreviewModal
+        isOpen={importPreviewState.isOpen}
+        fileName={importPreviewState.fileName}
+        initialRows={importPreviewState.rows}
+        existingDependents={dependents}
+        employees={employees}
+        defaultDeduction={defaultDeduction}
+        onClose={() => setImportPreviewState({ isOpen: false, fileName: '', rows: [] })}
+        onConfirmImport={handleConfirmImportFromPreview}
+      />
     </div>
   );
 };

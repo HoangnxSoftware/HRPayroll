@@ -34,10 +34,11 @@ import {
 } from 'lucide-react';
 import { Employee, Department, Position, SystemSettings, WorkHistoryItem, WorkStatus, SalaryCalculationBasis, InsuranceRecord } from '../types';
 import { formatVND, getEmployeeWorkStatusDetails, syncEmployeeWorkHistory, getEffectiveInsuranceSalaryForPeriod } from '../utils/payrollCalculator';
-import { exportEmployeesToExcel, downloadEmployeeTemplate, readEmployeeExcel } from '../utils/excelHelper';
+import { exportEmployeesToExcel, downloadEmployeeTemplate, readEmployeeExcel, ParsedEmployeeImportRow } from '../utils/excelHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintEmployeesModal } from '../components/PrintEmployeesModal';
 import { PrintBatchContractsModal, DocumentType } from '../components/PrintBatchContractsModal';
+import { EmployeeImportPreviewModal } from '../components/EmployeeImportPreviewModal';
 
 interface EmployeesViewProps {
   employees: Employee[];
@@ -85,6 +86,15 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   const [batchErrorNotice, setBatchErrorNotice] = useState<string | null>(null);
   const [isBatchDeleteModalOpen, setIsBatchDeleteModalOpen] = useState(false);
   const [hasDownloadedEmpBackup, setHasDownloadedEmpBackup] = useState(false);
+  const [importPreviewState, setImportPreviewState] = useState<{
+    isOpen: boolean;
+    fileName: string;
+    rows: ParsedEmployeeImportRow[];
+  }>({
+    isOpen: false,
+    fileName: '',
+    rows: []
+  });
 
   // In hàng loạt hợp đồng lao động & cam kết thu nhập
   const [isBatchContractsModalOpen, setIsBatchContractsModalOpen] = useState(false);
@@ -560,15 +570,32 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     if (!file) return;
 
     try {
-      const imported = await readEmployeeExcel(file);
-      onImportEmployees(imported);
-      setImportNotification(`Đã nhập thành công ${imported.length} nhân viên từ file Excel!`);
-      setTimeout(() => setImportNotification(null), 4000);
+      const parsedRows = await readEmployeeExcel(file, departments, positions);
+      if (parsedRows.length === 0) {
+        setBatchErrorNotice('Không tìm thấy dữ liệu nhân viên hợp lệ trong file Excel đã chọn.');
+        window.setTimeout(() => setBatchErrorNotice(null), 5000);
+        return;
+      }
+      setBatchErrorNotice(null);
+      setImportPreviewState({
+        isOpen: true,
+        fileName: file.name,
+        rows: parsedRows
+      });
     } catch (err: any) {
-      alert(`Lỗi khi đọc file Excel: ${err.message}`);
+      setBatchErrorNotice(`Lỗi khi đọc file Excel: ${err?.message || 'Định dạng tệp không hợp lệ'}`);
+      window.setTimeout(() => setBatchErrorNotice(null), 5000);
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
+  };
+
+  const handleConfirmImportFromPreview = (validEmployees: Partial<Employee>[]) => {
+    if (validEmployees.length === 0) return;
+    onImportEmployees(validEmployees);
+    setImportPreviewState({ isOpen: false, fileName: '', rows: [] });
+    setImportNotification(`Đã nhập thành công ${validEmployees.length} nhân viên từ file Excel!`);
+    window.setTimeout(() => setImportNotification(null), 4500);
   };
 
   return (
@@ -1174,6 +1201,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                         <span className="font-medium text-slate-700">
                           {emp.salaryBasis === 'monthly' ? 'Lương tháng' :
                            emp.salaryBasis === 'daily' ? 'Theo ngày công' :
+                           emp.salaryBasis === 'hourly' ? 'Theo giờ' :
                            emp.salaryBasis === 'percent' ? `Theo % (${emp.salaryPercent || 100}%)` : 'Theo bộ phận'}
                         </span>
                       </td>
@@ -1959,6 +1987,18 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Kiểm tra thông tin nhân viên trước khi tải lên từ Excel */}
+      <EmployeeImportPreviewModal
+        isOpen={importPreviewState.isOpen}
+        fileName={importPreviewState.fileName}
+        initialRows={importPreviewState.rows}
+        existingEmployees={employees}
+        departments={departments}
+        positions={positions}
+        onClose={() => setImportPreviewState({ isOpen: false, fileName: '', rows: [] })}
+        onConfirmImport={handleConfirmImportFromPreview}
+      />
     </div>
   );
 };
