@@ -270,7 +270,7 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  const resetOfficialUsersForNewDatabase = () => {
+  const resetOfficialUsersForNewDatabase = useCallback(() => {
     const newUsers = createNewDatabaseAdminUser();
     setAuthMode('official');
     setOfficialUsers(newUsers);
@@ -279,17 +279,17 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     } catch (e) {
       console.error('Failed to save new database official admin user', e);
     }
-    if (currentUser) {
-      if (currentUser.id === 'user-admin' || currentUser.username.toLowerCase() === 'admin') {
-        setCurrentUser({
+    setCurrentUser(prev => {
+      if (!prev) return null;
+      if (prev.id === 'user-admin' || prev.username.toLowerCase() === 'admin') {
+        return {
           ...newUsers[0],
-          lastLogin: currentUser.lastLogin
-        });
-      } else {
-        setCurrentUser(null);
+          lastLogin: prev.lastLogin
+        };
       }
-    }
-  };
+      return null;
+    });
+  }, []);
 
   const syncOfficialUsersFromSheet = useCallback((sheetUsers?: AppUser[] | null) => {
     if (!sheetUsers || sheetUsers.length === 0) {

@@ -36,11 +36,34 @@ import {
   ChevronUp
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import { SystemSettings, GoogleSyncState, Department, Position, Holiday, SalaryCalculationBasis, FixedDaysOffPolicy, TaxBracket, TaxExemptionRules, InsuranceRatePeriod } from '../types';
-import { formatVND, calculateStandardDaysFromPolicy, DEFAULT_TAX_BRACKETS, DEFAULT_TAX_EXEMPTION_RULES, getAvailableYears } from '../utils/payrollCalculator';
+import {
+  SystemSettings,
+  GoogleSyncState,
+  Department,
+  Position,
+  Holiday,
+  SalaryCalculationBasis,
+  FixedDaysOffPolicy,
+  TaxBracket,
+  TaxExemptionRules,
+  InsuranceRatePeriod,
+  OvertimeRatePeriod,
+  FamilyDeductionPeriod,
+  TaxBracketPeriod,
+  TaxWithholdingPeriod,
+  TaxExemptionPeriod
+} from '../types';
+import {
+  formatVND,
+  calculateStandardDaysFromPolicy,
+  DEFAULT_TAX_BRACKETS,
+  DEFAULT_TAX_EXEMPTION_RULES,
+  getAvailableYears,
+  normalizeToMonthKey
+} from '../utils/payrollCalculator';
 import { useAuthRole } from '../context/AuthRoleContext';
-import { EditTaxBracketsModal } from '../components/EditTaxBracketsModal';
-import { EditTaxExemptionModal } from '../components/EditTaxExemptionModal';
+import { EditTaxBracketsModal, TaxBracketPeriodEditPayload } from '../components/EditTaxBracketsModal';
+import { EditTaxExemptionModal, TaxExemptionPeriodEditPayload } from '../components/EditTaxExemptionModal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { VietnameseDatePicker } from '../components/VietnameseDatePicker';
 import {
@@ -71,7 +94,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   }, [settings]);
 
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [activeTab, setActiveTab] = useState<'general' | 'departments' | 'positions' | 'holidays' | 'payroll_rules'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'payroll_rules' | 'insurance_rules' | 'departments' | 'positions' | 'holidays'>('general');
   const [standardConfigYear, setStandardConfigYear] = useState<number>(settings.currentYear || 2026);
 
   // Thông tin pháp nhân Google Sheets & Kiểm tra sai lệch
@@ -163,6 +186,53 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     tradeUnionRateEmployer: 2.0,
     note: ''
   });
+
+  // Modal quản lý giai đoạn OT theo thời gian
+  const [otPeriodModal, setOtPeriodModal] = useState<{
+    isOpen: boolean;
+    id: string | null;
+    name: string;
+    fromMonth: string;
+    toMonth: string;
+    isOngoing: boolean;
+    otWeekdayRatePercent: number;
+    otWeekendRatePercent: number;
+    otHolidayRatePercent: number;
+    otNightBonusRatePercent: number;
+    note: string;
+  } | null>(null);
+
+  // Modal quản lý giai đoạn Giảm trừ gia cảnh & ăn ca theo thời gian
+  const [familyDedPeriodModal, setFamilyDedPeriodModal] = useState<{
+    isOpen: boolean;
+    id: string | null;
+    name: string;
+    fromMonth: string;
+    toMonth: string;
+    isOngoing: boolean;
+    personalDeduction: number;
+    dependentDeduction: number;
+    monthlyMealFlatRate: number;
+    note: string;
+  } | null>(null);
+
+  // Modal quản lý giai đoạn Khấu trừ % thuế tại nguồn theo thời gian
+  const [taxWithholdingPeriodModal, setTaxWithholdingPeriodModal] = useState<{
+    isOpen: boolean;
+    id: string | null;
+    name: string;
+    fromMonth: string;
+    toMonth: string;
+    isOngoing: boolean;
+    taxWithholdingRateResident: number;
+    taxWithholdingThreshold: number;
+    taxWithholdingRateNonResident: number;
+    note: string;
+  } | null>(null);
+
+  // Payload sửa Biểu thuế lũy tiến & Quy tắc miễn thuế theo giai đoạn thời gian
+  const [editingTaxBracketPeriod, setEditingTaxBracketPeriod] = useState<TaxBracketPeriodEditPayload | null>(null);
+  const [editingTaxExemptionPeriod, setEditingTaxExemptionPeriod] = useState<TaxExemptionPeriodEditPayload | null>(null);
 
   // Hàm lưu cấu hình hệ thống
   const executeSave = (dataToSave: SystemSettings, isAuto = false) => {
@@ -371,6 +441,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     });
   }, [formData.holidays, holidaySortOrder]);
 
+  const recalculateStandardConfigsForHolidays = (base: SystemSettings, nextHolidays: Holiday[]): SystemSettings => {
+    const defaultPol = base.fixedDaysOffPolicy || 'sundays_and_half_saturdays';
+    if (defaultPol === 'custom') {
+      return { ...base, holidays: nextHolidays };
+    }
+    const newConfigs = { ...(base.monthlyStandardConfigs || {}) };
+    const yearsToUpdate = Array.from(new Set([base.currentYear || 2026, standardConfigYear]));
+    yearsToUpdate.forEach(yr => {
+      for (let m = 1; m <= 12; m++) {
+        const mKey = `${yr}-${String(m).padStart(2, '0')}`;
+        const pol = base.monthlyPolicyConfigs?.[mKey] || defaultPol;
+        if (pol !== 'custom') {
+          newConfigs[mKey] = calculateStandardDaysFromPolicy(yr, m, pol, nextHolidays);
+        }
+      }
+    });
+    const curKey = `${base.currentYear || 2026}-${String(base.currentMonth || 1).padStart(2, '0')}`;
+    const curPol = base.monthlyPolicyConfigs?.[curKey] || defaultPol;
+    return {
+      ...base,
+      holidays: nextHolidays,
+      monthlyStandardConfigs: newConfigs,
+      standardWorkDays: curPol !== 'custom' && newConfigs[curKey] ? newConfigs[curKey] : base.standardWorkDays
+    };
+  };
+
   const handleAddHoliday = () => {
     if (!newHol.name.trim() || !newHol.date) {
       setHolidayNotice({ type: 'error', message: 'Vui lòng nhập đầy đủ Ngày và Tên ngày nghỉ lễ.' });
@@ -386,7 +482,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       name: newHol.name.trim(),
       isPaid: newHol.isPaid
     };
-    const updated = { ...formData, holidays: [...formData.holidays, item] };
+    const updated = recalculateStandardConfigsForHolidays(formData, [...formData.holidays, item]);
     setFormData(updated);
     onUpdateSettings(updated);
     setNewHol({ date: newHol.date, name: '', isPaid: true });
@@ -422,7 +518,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       return;
     }
 
-    const updated = { ...formData, holidays: [...formData.holidays, ...freshItems] };
+    const updated = recalculateStandardConfigsForHolidays(formData, [...formData.holidays, ...freshItems]);
     setFormData(updated);
     onUpdateSettings(updated);
     setSelectedSuggestionIds([]);
@@ -441,7 +537,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       title: 'Xác Nhận Xóa Ngày Nghỉ Lễ',
       message: `Bạn có chắc chắn muốn xóa ngày nghỉ lễ "${holName}" khỏi hệ thống?`,
       onConfirm: () => {
-        const updated = { ...formData, holidays: formData.holidays.filter(h => h.id !== id) };
+        const updated = recalculateStandardConfigsForHolidays(
+          formData,
+          formData.holidays.filter(h => h.id !== id)
+        );
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -631,10 +730,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
         }
 
         const updatedHolidays = [...formData.holidays, ...newHolidays];
-        const updated = {
-          ...formData,
-          holidays: updatedHolidays
-        };
+        const updated = recalculateStandardConfigsForHolidays(formData, updatedHolidays);
         setFormData(updated);
         onUpdateSettings(updated);
 
@@ -715,12 +811,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   const handleSavePeriod = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!periodForm.fromMonth) {
+    const normFrom = normalizeToMonthKey(periodForm.fromMonth) || periodForm.fromMonth;
+    if (!normFrom) {
       alert('Vui lòng chọn tháng bắt đầu áp dụng');
       return;
     }
-    const toMonthVal = periodForm.isOngoing ? '' : periodForm.toMonth;
-    if (toMonthVal && toMonthVal < periodForm.fromMonth) {
+    const rawTo = periodForm.isOngoing ? '' : periodForm.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
       alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
       return;
     }
@@ -733,9 +831,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
         p.id === periodForm.id
           ? {
               ...p,
-              fromMonth: periodForm.fromMonth,
-              toMonth: toMonthVal,
-              name: periodForm.name.trim() || `Quy định từ ${periodForm.fromMonth}`,
+              fromMonth: normFrom,
+              toMonth: normTo,
+              name: periodForm.name.trim() || `Quy định từ ${normFrom}`,
               socialInsRateEmployee: Number(periodForm.socialInsRateEmployee) || 0,
               healthInsRateEmployee: Number(periodForm.healthInsRateEmployee) || 0,
               unemploymentInsRateEmployee: Number(periodForm.unemploymentInsRateEmployee) || 0,
@@ -750,9 +848,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     } else {
       const newPeriod: InsuranceRatePeriod = {
         id: `irp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        fromMonth: periodForm.fromMonth,
-        toMonth: toMonthVal,
-        name: periodForm.name.trim() || `Quy định từ ${periodForm.fromMonth}`,
+        fromMonth: normFrom,
+        toMonth: normTo,
+        name: periodForm.name.trim() || `Quy định từ ${normFrom}`,
         socialInsRateEmployee: Number(periodForm.socialInsRateEmployee) || 0,
         healthInsRateEmployee: Number(periodForm.healthInsRateEmployee) || 0,
         unemploymentInsRateEmployee: Number(periodForm.unemploymentInsRateEmployee) || 0,
@@ -768,12 +866,420 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     // Sắp xếp theo fromMonth giảm dần (giai đoạn mới nhất lên trên)
     updatedList.sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
-    setFormData(prev => ({
-      ...prev,
+    const updated: SystemSettings = {
+      ...formData,
       insuranceRatePeriods: updatedList
-    }));
-
+    };
+    setFormData(updated);
+    onUpdateSettings(updated);
     setIsInsurancePeriodModalOpen(false);
+  };
+
+  // --- CRUD Handlers cho 5 nhóm cấu hình theo từng thời điểm trong Lương & Thuế ---
+  const defaultPeriodStartMonth = `${formData.currentYear || 2026}-01`;
+
+  // 1. OT Rate Periods
+  const handleOpenAddOtPeriod = () => {
+    setOtPeriodModal({
+      isOpen: true,
+      id: null,
+      name: `Hệ số làm thêm giờ từ ${defaultPeriodStartMonth}`,
+      fromMonth: defaultPeriodStartMonth,
+      toMonth: '',
+      isOngoing: true,
+      otWeekdayRatePercent: Math.round((formData.otWeekdayRate ?? 1.5) * 100),
+      otWeekendRatePercent: Math.round((formData.otWeekendRate ?? 2.0) * 100),
+      otHolidayRatePercent: Math.round((formData.otHolidayRate ?? 3.0) * 100),
+      otNightBonusRatePercent: Math.round((formData.otNightBonusRate ?? 0.3) * 100),
+      note: ''
+    });
+  };
+
+  const handleOpenEditOtPeriod = (period: OvertimeRatePeriod) => {
+    setOtPeriodModal({
+      isOpen: true,
+      id: period.id,
+      name: period.name || '',
+      fromMonth: normalizeToMonthKey(period.fromMonth) || period.fromMonth,
+      toMonth: period.toMonth ? (normalizeToMonthKey(period.toMonth) || period.toMonth) : '',
+      isOngoing: !period.toMonth,
+      otWeekdayRatePercent: Math.round((period.otWeekdayRate ?? 1.5) * 1000) / 10,
+      otWeekendRatePercent: Math.round((period.otWeekendRate ?? 2.0) * 1000) / 10,
+      otHolidayRatePercent: Math.round((period.otHolidayRate ?? 3.0) * 1000) / 10,
+      otNightBonusRatePercent: Math.round((period.otNightBonusRate ?? 0.3) * 1000) / 10,
+      note: period.note || ''
+    });
+  };
+
+  const handleSaveOtPeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!otPeriodModal) return;
+    const normFrom = normalizeToMonthKey(otPeriodModal.fromMonth) || otPeriodModal.fromMonth;
+    if (!normFrom) {
+      alert('Vui lòng chọn tháng bắt đầu áp dụng');
+      return;
+    }
+    const rawTo = otPeriodModal.isOngoing ? '' : otPeriodModal.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
+      alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+      return;
+    }
+
+    const item: OvertimeRatePeriod = {
+      id: otPeriodModal.id || `otp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fromMonth: normFrom,
+      toMonth: normTo,
+      name: otPeriodModal.name.trim() || `Hệ số OT từ ${normFrom}`,
+      otWeekdayRate: Number(otPeriodModal.otWeekdayRatePercent) / 100,
+      otWeekendRate: Number(otPeriodModal.otWeekendRatePercent) / 100,
+      otHolidayRate: Number(otPeriodModal.otHolidayRatePercent) / 100,
+      otNightBonusRate: Number(otPeriodModal.otNightBonusRatePercent) / 100,
+      note: otPeriodModal.note.trim()
+    };
+
+    const existing = formData.otRatePeriods || [];
+    const nextList = (otPeriodModal.id
+      ? existing.map(p => (p.id === otPeriodModal.id ? item : p))
+      : [...existing, item]
+    ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+
+    const updated = { ...formData, otRatePeriods: nextList };
+    setFormData(updated);
+    onUpdateSettings(updated);
+    setOtPeriodModal(null);
+  };
+
+  const handleDeleteOtPeriod = (id: string) => {
+    const target = (formData.otRatePeriods || []).find(p => p.id === id);
+    setDeleteConfirmModal({
+      isOpen: true,
+      title: 'Xác Nhận Xóa Giai Đoạn Hệ Số OT',
+      message: `Bạn có chắc chắn muốn xóa giai đoạn "${target?.name || target?.fromMonth || 'này'}"?`,
+      onConfirm: () => {
+        const updated = {
+          ...formData,
+          otRatePeriods: (formData.otRatePeriods || []).filter(p => p.id !== id)
+        };
+        setFormData(updated);
+        onUpdateSettings(updated);
+        setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
+      }
+    });
+  };
+
+  // 2. Family Deduction Periods
+  const handleOpenAddFamilyDedPeriod = () => {
+    setFamilyDedPeriodModal({
+      isOpen: true,
+      id: null,
+      name: `Giảm trừ gia cảnh từ ${defaultPeriodStartMonth}`,
+      fromMonth: defaultPeriodStartMonth,
+      toMonth: '',
+      isOngoing: true,
+      personalDeduction: formData.personalDeduction ?? 15500000,
+      dependentDeduction: formData.dependentDeduction ?? 6200000,
+      monthlyMealFlatRate: formData.monthlyMealFlatRate ?? 1200000,
+      note: ''
+    });
+  };
+
+  const handleOpenEditFamilyDedPeriod = (period: FamilyDeductionPeriod) => {
+    setFamilyDedPeriodModal({
+      isOpen: true,
+      id: period.id,
+      name: period.name || '',
+      fromMonth: normalizeToMonthKey(period.fromMonth) || period.fromMonth,
+      toMonth: period.toMonth ? (normalizeToMonthKey(period.toMonth) || period.toMonth) : '',
+      isOngoing: !period.toMonth,
+      personalDeduction: period.personalDeduction,
+      dependentDeduction: period.dependentDeduction,
+      monthlyMealFlatRate: period.monthlyMealFlatRate ?? formData.monthlyMealFlatRate ?? 1200000,
+      note: period.note || ''
+    });
+  };
+
+  const handleSaveFamilyDedPeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!familyDedPeriodModal) return;
+    const normFrom = normalizeToMonthKey(familyDedPeriodModal.fromMonth) || familyDedPeriodModal.fromMonth;
+    if (!normFrom) {
+      alert('Vui lòng chọn tháng bắt đầu áp dụng');
+      return;
+    }
+    const rawTo = familyDedPeriodModal.isOngoing ? '' : familyDedPeriodModal.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
+      alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+      return;
+    }
+
+    const item: FamilyDeductionPeriod = {
+      id: familyDedPeriodModal.id || `fdp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fromMonth: normFrom,
+      toMonth: normTo,
+      name: familyDedPeriodModal.name.trim() || `Giảm trừ gia cảnh từ ${normFrom}`,
+      personalDeduction: Math.max(0, Number(familyDedPeriodModal.personalDeduction) || 0),
+      dependentDeduction: Math.max(0, Number(familyDedPeriodModal.dependentDeduction) || 0),
+      monthlyMealFlatRate: Math.max(0, Number(familyDedPeriodModal.monthlyMealFlatRate) || 0),
+      note: familyDedPeriodModal.note.trim()
+    };
+
+    const existing = formData.familyDeductionPeriods || [];
+    const nextList = (familyDedPeriodModal.id
+      ? existing.map(p => (p.id === familyDedPeriodModal.id ? item : p))
+      : [...existing, item]
+    ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+
+    const updated = { ...formData, familyDeductionPeriods: nextList };
+    setFormData(updated);
+    onUpdateSettings(updated);
+    setFamilyDedPeriodModal(null);
+  };
+
+  const handleDeleteFamilyDedPeriod = (id: string) => {
+    const target = (formData.familyDeductionPeriods || []).find(p => p.id === id);
+    setDeleteConfirmModal({
+      isOpen: true,
+      title: 'Xác Nhận Xóa Giai Đoạn Giảm Trừ Gia Cảnh',
+      message: `Bạn có chắc chắn muốn xóa giai đoạn "${target?.name || target?.fromMonth || 'này'}"?`,
+      onConfirm: () => {
+        const updated = {
+          ...formData,
+          familyDeductionPeriods: (formData.familyDeductionPeriods || []).filter(p => p.id !== id)
+        };
+        setFormData(updated);
+        onUpdateSettings(updated);
+        setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
+      }
+    });
+  };
+
+  // 3. Tax Bracket Periods (opens EditTaxBracketsModal in period mode)
+  const handleOpenAddTaxBracketPeriod = () => {
+    const baseBrackets = (formData.taxBrackets && formData.taxBrackets.length > 0)
+      ? formData.taxBrackets
+      : DEFAULT_TAX_BRACKETS;
+    setEditingTaxBracketPeriod({
+      id: null,
+      fromMonth: defaultPeriodStartMonth,
+      toMonth: '',
+      isOngoing: true,
+      name: `Biểu thuế lũy tiến từ ${defaultPeriodStartMonth}`,
+      note: '',
+      brackets: JSON.parse(JSON.stringify(baseBrackets))
+    });
+    setIsTaxBracketsModalOpen(true);
+  };
+
+  const handleOpenEditTaxBracketPeriod = (period: TaxBracketPeriod) => {
+    setEditingTaxBracketPeriod({
+      id: period.id,
+      fromMonth: normalizeToMonthKey(period.fromMonth) || period.fromMonth,
+      toMonth: period.toMonth ? (normalizeToMonthKey(period.toMonth) || period.toMonth) : '',
+      isOngoing: !period.toMonth,
+      name: period.name || '',
+      note: period.note || '',
+      brackets: JSON.parse(JSON.stringify(period.brackets || DEFAULT_TAX_BRACKETS))
+    });
+    setIsTaxBracketsModalOpen(true);
+  };
+
+  const handleSaveTaxBracketPeriod = (payload: Omit<TaxBracketPeriodEditPayload, 'isOngoing'>) => {
+    const normFrom = normalizeToMonthKey(payload.fromMonth) || payload.fromMonth;
+    const normTo = payload.toMonth ? (normalizeToMonthKey(payload.toMonth) || payload.toMonth) : '';
+    const item: TaxBracketPeriod = {
+      id: payload.id || `tbp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fromMonth: normFrom,
+      toMonth: normTo,
+      name: payload.name,
+      brackets: payload.brackets,
+      note: payload.note
+    };
+    const existing = formData.taxBracketPeriods || [];
+    const nextList = (payload.id
+      ? existing.map(p => (p.id === payload.id ? item : p))
+      : [...existing, item]
+    ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+
+    const updated = { ...formData, taxBracketPeriods: nextList };
+    setFormData(updated);
+    onUpdateSettings(updated);
+    setEditingTaxBracketPeriod(null);
+  };
+
+  const handleDeleteTaxBracketPeriod = (id: string) => {
+    const target = (formData.taxBracketPeriods || []).find(p => p.id === id);
+    setDeleteConfirmModal({
+      isOpen: true,
+      title: 'Xác Nhận Xóa Giai Đoạn Biểu Thuế',
+      message: `Bạn có chắc chắn muốn xóa giai đoạn biểu thuế "${target?.name || target?.fromMonth || 'này'}"?`,
+      onConfirm: () => {
+        const updated = {
+          ...formData,
+          taxBracketPeriods: (formData.taxBracketPeriods || []).filter(p => p.id !== id)
+        };
+        setFormData(updated);
+        onUpdateSettings(updated);
+        setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
+      }
+    });
+  };
+
+  // 4. Tax Withholding Periods
+  const handleOpenAddTaxWithholdingPeriod = () => {
+    setTaxWithholdingPeriodModal({
+      isOpen: true,
+      id: null,
+      name: `Khấu trừ thuế tại nguồn từ ${defaultPeriodStartMonth}`,
+      fromMonth: defaultPeriodStartMonth,
+      toMonth: '',
+      isOngoing: true,
+      taxWithholdingRateResident: formData.taxWithholdingRateResident ?? 10,
+      taxWithholdingThreshold: formData.taxWithholdingThreshold ?? 5000000,
+      taxWithholdingRateNonResident: formData.taxWithholdingRateNonResident ?? 20,
+      note: ''
+    });
+  };
+
+  const handleOpenEditTaxWithholdingPeriod = (period: TaxWithholdingPeriod) => {
+    setTaxWithholdingPeriodModal({
+      isOpen: true,
+      id: period.id,
+      name: period.name || '',
+      fromMonth: normalizeToMonthKey(period.fromMonth) || period.fromMonth,
+      toMonth: period.toMonth ? (normalizeToMonthKey(period.toMonth) || period.toMonth) : '',
+      isOngoing: !period.toMonth,
+      taxWithholdingRateResident: period.taxWithholdingRateResident,
+      taxWithholdingThreshold: period.taxWithholdingThreshold,
+      taxWithholdingRateNonResident: period.taxWithholdingRateNonResident,
+      note: period.note || ''
+    });
+  };
+
+  const handleSaveTaxWithholdingPeriod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!taxWithholdingPeriodModal) return;
+    const normFrom = normalizeToMonthKey(taxWithholdingPeriodModal.fromMonth) || taxWithholdingPeriodModal.fromMonth;
+    if (!normFrom) {
+      alert('Vui lòng chọn tháng bắt đầu áp dụng');
+      return;
+    }
+    const rawTo = taxWithholdingPeriodModal.isOngoing ? '' : taxWithholdingPeriodModal.toMonth;
+    const normTo = rawTo ? (normalizeToMonthKey(rawTo) || rawTo) : '';
+    if (normTo && normTo < normFrom) {
+      alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+      return;
+    }
+
+    const item: TaxWithholdingPeriod = {
+      id: taxWithholdingPeriodModal.id || `twp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fromMonth: normFrom,
+      toMonth: normTo,
+      name: taxWithholdingPeriodModal.name.trim() || `Khấu trừ tại nguồn từ ${normFrom}`,
+      taxWithholdingRateResident: Math.max(0, Number(taxWithholdingPeriodModal.taxWithholdingRateResident) || 0),
+      taxWithholdingThreshold: Math.max(0, Number(taxWithholdingPeriodModal.taxWithholdingThreshold) || 0),
+      taxWithholdingRateNonResident: Math.max(0, Number(taxWithholdingPeriodModal.taxWithholdingRateNonResident) || 0),
+      note: taxWithholdingPeriodModal.note.trim()
+    };
+
+    const existing = formData.taxWithholdingPeriods || [];
+    const nextList = (taxWithholdingPeriodModal.id
+      ? existing.map(p => (p.id === taxWithholdingPeriodModal.id ? item : p))
+      : [...existing, item]
+    ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+
+    const updated = { ...formData, taxWithholdingPeriods: nextList };
+    setFormData(updated);
+    onUpdateSettings(updated);
+    setTaxWithholdingPeriodModal(null);
+  };
+
+  const handleDeleteTaxWithholdingPeriod = (id: string) => {
+    const target = (formData.taxWithholdingPeriods || []).find(p => p.id === id);
+    setDeleteConfirmModal({
+      isOpen: true,
+      title: 'Xác Nhận Xóa Giai Đoạn Khấu Trừ Tại Nguồn',
+      message: `Bạn có chắc chắn muốn xóa giai đoạn "${target?.name || target?.fromMonth || 'này'}"?`,
+      onConfirm: () => {
+        const updated = {
+          ...formData,
+          taxWithholdingPeriods: (formData.taxWithholdingPeriods || []).filter(p => p.id !== id)
+        };
+        setFormData(updated);
+        onUpdateSettings(updated);
+        setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
+      }
+    });
+  };
+
+  // 5. Tax Exemption Periods (opens EditTaxExemptionModal in period mode)
+  const handleOpenAddTaxExemptionPeriod = () => {
+    const baseRules = formData.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES;
+    setEditingTaxExemptionPeriod({
+      id: null,
+      fromMonth: defaultPeriodStartMonth,
+      toMonth: '',
+      isOngoing: true,
+      name: `Quy tắc miễn thuế TNCN từ ${defaultPeriodStartMonth}`,
+      note: '',
+      rules: JSON.parse(JSON.stringify(baseRules))
+    });
+    setIsTaxExemptionModalOpen(true);
+  };
+
+  const handleOpenEditTaxExemptionPeriod = (period: TaxExemptionPeriod) => {
+    setEditingTaxExemptionPeriod({
+      id: period.id,
+      fromMonth: normalizeToMonthKey(period.fromMonth) || period.fromMonth,
+      toMonth: period.toMonth ? (normalizeToMonthKey(period.toMonth) || period.toMonth) : '',
+      isOngoing: !period.toMonth,
+      name: period.name || '',
+      note: period.note || '',
+      rules: JSON.parse(JSON.stringify(period.rules || DEFAULT_TAX_EXEMPTION_RULES))
+    });
+    setIsTaxExemptionModalOpen(true);
+  };
+
+  const handleSaveTaxExemptionPeriod = (payload: Omit<TaxExemptionPeriodEditPayload, 'isOngoing'>) => {
+    const normFrom = normalizeToMonthKey(payload.fromMonth) || payload.fromMonth;
+    const normTo = payload.toMonth ? (normalizeToMonthKey(payload.toMonth) || payload.toMonth) : '';
+    const item: TaxExemptionPeriod = {
+      id: payload.id || `tep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      fromMonth: normFrom,
+      toMonth: normTo,
+      name: payload.name,
+      rules: payload.rules,
+      note: payload.note
+    };
+    const existing = formData.taxExemptionPeriods || [];
+    const nextList = (payload.id
+      ? existing.map(p => (p.id === payload.id ? item : p))
+      : [...existing, item]
+    ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+
+    const updated = { ...formData, taxExemptionPeriods: nextList };
+    setFormData(updated);
+    onUpdateSettings(updated);
+    setEditingTaxExemptionPeriod(null);
+  };
+
+  const handleDeleteTaxExemptionPeriod = (id: string) => {
+    const target = (formData.taxExemptionPeriods || []).find(p => p.id === id);
+    setDeleteConfirmModal({
+      isOpen: true,
+      title: 'Xác Nhận Xóa Giai Đoạn Miễn Thuế TNCN',
+      message: `Bạn có chắc chắn muốn xóa giai đoạn miễn thuế "${target?.name || target?.fromMonth || 'này'}"?`,
+      onConfirm: () => {
+        const updated = {
+          ...formData,
+          taxExemptionPeriods: (formData.taxExemptionPeriods || []).filter(p => p.id !== id)
+        };
+        setFormData(updated);
+        onUpdateSettings(updated);
+        setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
+      }
+    });
   };
 
   // Editing states for departments, positions, holidays
@@ -866,10 +1372,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       name: editHolData.name.trim(),
       date: editHolData.date.trim()
     };
-    setFormData(prev => ({
-      ...prev,
-      holidays: prev.holidays.map(h => h.id === updatedHol.id ? updatedHol : h)
-    }));
+    const updated = recalculateStandardConfigsForHolidays(
+      formData,
+      formData.holidays.map(h => (h.id === updatedHol.id ? updatedHol : h))
+    );
+    setFormData(updated);
+    onUpdateSettings(updated);
     setEditingHolId(null);
     setEditHolData(null);
   };
@@ -1059,7 +1567,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
             activeTab === 'payroll_rules' ? 'border-emerald-600 text-emerald-700 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          2. Cơ Sở Tính Lương, BHXH & Thuế
+          2. Cơ Sở Tính Lương & Thuế
+        </button>
+        <button
+          onClick={() => setActiveTab('insurance_rules')}
+          className={`py-3.5 px-4 border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+            activeTab === 'insurance_rules' ? 'border-emerald-600 text-emerald-700 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          3. Cơ Sở Tính BHXH
         </button>
         <button
           onClick={() => setActiveTab('departments')}
@@ -1067,7 +1583,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
             activeTab === 'departments' ? 'border-emerald-600 text-emerald-700 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          3. Danh Mục Phòng Ban ({formData.departments.length})
+          4. Danh Mục Phòng Ban ({formData.departments.length})
         </button>
         <button
           onClick={() => setActiveTab('positions')}
@@ -1075,7 +1591,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
             activeTab === 'positions' ? 'border-emerald-600 text-emerald-700 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          4. Danh Mục Chức Vụ ({formData.positions.length})
+          5. Danh Mục Chức Vụ ({formData.positions.length})
         </button>
         <button
           onClick={() => setActiveTab('holidays')}
@@ -1083,7 +1599,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
             activeTab === 'holidays' ? 'border-emerald-600 text-emerald-700 font-bold' : 'border-transparent text-slate-500 hover:text-slate-800'
           }`}
         >
-          5. Ngày Nghỉ Lễ Tết Trong Năm ({formData.holidays.length})
+          6. Ngày Nghỉ Lễ Tết Trong Năm ({formData.holidays.length})
         </button>
       </div>
 
@@ -1278,14 +1794,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   value={formData.fixedDaysOffPolicy || 'sundays_and_half_saturdays'}
                   onChange={e => {
                     const policy = e.target.value as FixedDaysOffPolicy;
-                    setFormData(prev => {
-                      const calculated = calculateStandardDaysFromPolicy(prev.currentYear, prev.currentMonth, policy, prev.holidays);
-                      return {
-                        ...prev,
-                        fixedDaysOffPolicy: policy,
-                        standardWorkDays: policy === 'custom' ? prev.standardWorkDays : calculated
-                      };
+                    const oldPolicy = formData.fixedDaysOffPolicy || 'sundays_and_half_saturdays';
+                    const newPolicies: Record<string, FixedDaysOffPolicy> = { ...(formData.monthlyPolicyConfigs || {}) };
+                    const newConfigs: Record<string, number> = { ...(formData.monthlyStandardConfigs || {}) };
+                    const yearsToSync = Array.from(new Set([standardConfigYear, formData.currentYear]));
+
+                    yearsToSync.forEach(yr => {
+                      for (let m = 1; m <= 12; m++) {
+                        const mKey = `${yr}-${String(m).padStart(2, '0')}`;
+                        const existingPol = newPolicies[mKey];
+                        if (!existingPol || existingPol === oldPolicy) {
+                          delete newPolicies[mKey];
+                          if (policy !== 'custom') {
+                            newConfigs[mKey] = calculateStandardDaysFromPolicy(yr, m, policy, formData.holidays);
+                          }
+                        }
+                      }
                     });
+
+                    const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                    const curCalculated = calculateStandardDaysFromPolicy(formData.currentYear, formData.currentMonth, policy, formData.holidays);
+                    const updated: SystemSettings = {
+                      ...formData,
+                      fixedDaysOffPolicy: policy,
+                      monthlyPolicyConfigs: newPolicies,
+                      monthlyStandardConfigs: newConfigs,
+                      standardWorkDays: policy === 'custom' ? (newConfigs[curKey] || formData.standardWorkDays) : (newConfigs[curKey] ?? curCalculated)
+                    };
+                    setFormData(updated);
+                    onUpdateSettings(updated);
                   }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none font-semibold text-slate-800"
                 >
@@ -1413,33 +1950,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 </div>
 
                 {canEditSettings && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const newConfigs: Record<string, number> = { ...(formData.monthlyStandardConfigs || {}) };
-                      const newPolicies: Record<string, FixedDaysOffPolicy> = { ...(formData.monthlyPolicyConfigs || {}) };
-                      const defaultPolicy = formData.fixedDaysOffPolicy || 'sundays_and_half_saturdays';
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newConfigs: Record<string, number> = { ...(formData.monthlyStandardConfigs || {}) };
+                        const newPolicies: Record<string, FixedDaysOffPolicy> = { ...(formData.monthlyPolicyConfigs || {}) };
+                        const defaultPolicy = formData.fixedDaysOffPolicy || 'sundays_and_half_saturdays';
 
-                      for (let m = 1; m <= 12; m++) {
-                        const key = `${standardConfigYear}-${String(m).padStart(2, '0')}`;
-                        const pol = newPolicies[key] || defaultPolicy;
-                        newConfigs[key] = calculateStandardDaysFromPolicy(standardConfigYear, m, pol, formData.holidays);
-                        newPolicies[key] = pol;
-                      }
+                        for (let m = 1; m <= 12; m++) {
+                          const key = `${standardConfigYear}-${String(m).padStart(2, '0')}`;
+                          const pol = newPolicies[key] || defaultPolicy;
+                          if (pol !== 'custom') {
+                            newConfigs[key] = calculateStandardDaysFromPolicy(standardConfigYear, m, pol, formData.holidays);
+                          }
+                          if (pol === defaultPolicy) {
+                            delete newPolicies[key];
+                          } else {
+                            newPolicies[key] = pol;
+                          }
+                        }
 
-                      const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
-                      setFormData(prev => ({
-                        ...prev,
-                        monthlyStandardConfigs: newConfigs,
-                        monthlyPolicyConfigs: newPolicies,
-                        standardWorkDays: newConfigs[curKey] || prev.standardWorkDays
-                      }));
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-100 hover:bg-emerald-200 text-emerald-800 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Tự Động Tính Chuẩn 12 Tháng Năm {standardConfigYear}</span>
-                  </button>
+                        const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                        const updated: SystemSettings = {
+                          ...formData,
+                          monthlyStandardConfigs: newConfigs,
+                          monthlyPolicyConfigs: newPolicies,
+                          standardWorkDays: newConfigs[curKey] || formData.standardWorkDays
+                        };
+                        setFormData(updated);
+                        onUpdateSettings(updated);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-100 hover:bg-emerald-200 text-emerald-800 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Tự Động Tính Chuẩn 12 Tháng Năm {standardConfigYear}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const newConfigs: Record<string, number> = { ...(formData.monthlyStandardConfigs || {}) };
+                        const newPolicies: Record<string, FixedDaysOffPolicy> = { ...(formData.monthlyPolicyConfigs || {}) };
+                        const defaultPolicy = formData.fixedDaysOffPolicy || 'sundays_and_half_saturdays';
+
+                        for (let m = 1; m <= 12; m++) {
+                          const key = `${standardConfigYear}-${String(m).padStart(2, '0')}`;
+                          delete newPolicies[key];
+                          if (defaultPolicy !== 'custom') {
+                            newConfigs[key] = calculateStandardDaysFromPolicy(standardConfigYear, m, defaultPolicy, formData.holidays);
+                          }
+                        }
+
+                        const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                        const updated: SystemSettings = {
+                          ...formData,
+                          monthlyStandardConfigs: newConfigs,
+                          monthlyPolicyConfigs: newPolicies,
+                          standardWorkDays: newConfigs[curKey] || formData.standardWorkDays
+                        };
+                        setFormData(updated);
+                        onUpdateSettings(updated);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold transition-colors cursor-pointer border border-slate-300"
+                      title="Xóa tùy chỉnh riêng của 12 tháng trong năm và đưa về chính sách mặc định"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Đưa 12 tháng về mặc định</span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>
@@ -1511,18 +2089,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                             value={currentPolicy}
                             onChange={e => {
                               const pol = e.target.value as FixedDaysOffPolicy;
+                              const defaultPolicy = formData.fixedDaysOffPolicy || 'sundays_and_half_saturdays';
                               const calculated = calculateStandardDaysFromPolicy(standardConfigYear, month, pol, formData.holidays);
-                              
-                              setFormData(prev => {
-                                const newPolicies = { ...(prev.monthlyPolicyConfigs || {}), [monthKey]: pol };
-                                const newConfigs = { ...(prev.monthlyStandardConfigs || {}), [monthKey]: pol === 'custom' ? (prev.monthlyStandardConfigs?.[monthKey] || 24) : calculated };
-                                return {
-                                  ...prev,
-                                  monthlyPolicyConfigs: newPolicies,
-                                  monthlyStandardConfigs: newConfigs,
-                                  ...(isCurrent ? { standardWorkDays: newConfigs[monthKey] } : {})
-                                };
-                              });
+                              const newPolicies: Record<string, FixedDaysOffPolicy> = { ...(formData.monthlyPolicyConfigs || {}) };
+                              if (pol === defaultPolicy) {
+                                delete newPolicies[monthKey];
+                              } else {
+                                newPolicies[monthKey] = pol;
+                              }
+                              const newConfigs: Record<string, number> = {
+                                ...(formData.monthlyStandardConfigs || {}),
+                                [monthKey]: pol === 'custom' ? (formData.monthlyStandardConfigs?.[monthKey] || 24) : calculated
+                              };
+                              const updated: SystemSettings = {
+                                ...formData,
+                                monthlyPolicyConfigs: newPolicies,
+                                monthlyStandardConfigs: newConfigs,
+                                ...(isCurrent ? { standardWorkDays: newConfigs[monthKey] } : {})
+                              };
+                              setFormData(updated);
+                              onUpdateSettings(updated);
                             }}
                             className="px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                           >
@@ -1542,14 +2128,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                             value={currentStandardDays}
                             onChange={e => {
                               const val = Number(e.target.value);
-                              setFormData(prev => {
-                                const newConfigs = { ...(prev.monthlyStandardConfigs || {}), [monthKey]: val };
-                                return {
-                                  ...prev,
-                                  monthlyStandardConfigs: newConfigs,
-                                  ...(isCurrent ? { standardWorkDays: val } : {})
-                                };
-                              });
+                              const newConfigs = { ...(formData.monthlyStandardConfigs || {}), [monthKey]: val };
+                              const updated: SystemSettings = {
+                                ...formData,
+                                monthlyStandardConfigs: newConfigs,
+                                ...(isCurrent ? { standardWorkDays: val } : {})
+                              };
+                              setFormData(updated);
+                              onUpdateSettings(updated);
                             }}
                             className="w-20 text-center px-2 py-1 border-2 border-slate-300 focus:border-emerald-500 rounded-lg font-mono font-bold text-slate-900 bg-white"
                           />
@@ -1560,14 +2146,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                               type="button"
                               onClick={() => {
                                 const calculated = calculateStandardDaysFromPolicy(standardConfigYear, month, currentPolicy, formData.holidays);
-                                setFormData(prev => {
-                                  const newConfigs = { ...(prev.monthlyStandardConfigs || {}), [monthKey]: calculated };
-                                  return {
-                                    ...prev,
-                                    monthlyStandardConfigs: newConfigs,
-                                    ...(isCurrent ? { standardWorkDays: calculated } : {})
-                                  };
-                                });
+                                const newConfigs = { ...(formData.monthlyStandardConfigs || {}), [monthKey]: calculated };
+                                const updated: SystemSettings = {
+                                  ...formData,
+                                  monthlyStandardConfigs: newConfigs,
+                                  ...(isCurrent ? { standardWorkDays: calculated } : {})
+                                };
+                                setFormData(updated);
+                                onUpdateSettings(updated);
                               }}
                               className="px-2.5 py-1 text-[11px] text-emerald-700 hover:text-emerald-900 hover:bg-emerald-100 rounded font-semibold transition-colors cursor-pointer"
                               title="Tính lại ngày công chuẩn dựa trên lịch tháng và chính sách nghỉ"
@@ -1585,9 +2171,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
           </div>
 
           {/* OT Rates */}
-
-          <div className="pt-4 border-t border-slate-200">
-            <h3 className="text-sm font-bold uppercase text-slate-800 tracking-wider mb-4 flex items-center gap-2">
+          <div className="pt-4 border-t border-slate-200 space-y-4">
+            <h3 className="text-sm font-bold uppercase text-slate-800 tracking-wider flex items-center gap-2">
               <Percent className="w-4 h-4 text-emerald-600" />
               <span>Hệ Số Tính Tiền Làm Thêm Giờ (Overtime) Theo Luật Lao Động</span>
             </h3>
@@ -1656,6 +2241,91 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <span className="text-[10px] text-slate-500">Tối thiểu 30% lương giờ</span>
               </div>
             </div>
+
+            {/* Cấu hình Hệ Số OT Theo Từng Thời Điểm */}
+            <div className="p-3.5 bg-slate-50/80 rounded-xl border border-slate-200 space-y-2.5">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <CalendarRange className="w-4 h-4 text-emerald-700" />
+                  <span className="font-bold text-slate-800 text-xs">
+                    Cấu Hình Hệ Số OT Theo Từng Thời Điểm (Từ Tháng → Đến Tháng)
+                  </span>
+                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full font-bold text-[10px] border border-emerald-200">
+                    {(formData.otRatePeriods?.length || 0)} giai đoạn
+                  </span>
+                </div>
+                {canEditSettings && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAddOtPeriod}
+                    className="flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Thêm Giai Đoạn OT</span>
+                  </button>
+                )}
+              </div>
+              <div className="overflow-x-auto bg-white rounded-lg border border-slate-200">
+                <table className="w-full text-[11px] text-left border-collapse">
+                  <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                    <tr>
+                      <th className="p-2">Tên Giai Đoạn</th>
+                      <th className="p-2 text-center">Thời Gian Áp Dụng</th>
+                      <th className="p-2 text-center">Ngày Thường</th>
+                      <th className="p-2 text-center">Nghỉ Tuần</th>
+                      <th className="p-2 text-center">Lễ / Tết</th>
+                      <th className="p-2 text-center">Phụ Cấp Đêm</th>
+                      <th className="p-2">Ghi Chú</th>
+                      <th className="p-2 text-center w-20">Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(!formData.otRatePeriods || formData.otRatePeriods.length === 0) ? (
+                      <tr>
+                        <td colSpan={8} className="p-3 text-center text-slate-500 italic">
+                          Chưa có giai đoạn riêng lẻ. Đang áp dụng hệ số OT mặc định phía trên cho toàn bộ các tháng.
+                        </td>
+                      </tr>
+                    ) : (
+                      formData.otRatePeriods.map(period => {
+                        const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                        const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                        return (
+                          <tr key={period.id} className="hover:bg-slate-50">
+                            <td className="p-2 font-bold text-slate-900">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span>{period.name || 'Giai đoạn OT'}</span>
+                                {isActive && (
+                                  <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="p-2 font-mono text-center">
+                              <span className="font-bold">{period.fromMonth}</span>
+                              <span className="mx-1 text-slate-400">→</span>
+                              {period.toMonth ? <span className="font-bold">{period.toMonth}</span> : <span className="text-emerald-700 font-semibold">Đang áp dụng</span>}
+                            </td>
+                            <td className="p-2 text-center font-mono font-bold text-slate-800">{Math.round((period.otWeekdayRate || 0) * 1000) / 10}%</td>
+                            <td className="p-2 text-center font-mono font-bold text-slate-800">{Math.round((period.otWeekendRate || 0) * 1000) / 10}%</td>
+                            <td className="p-2 text-center font-mono font-bold text-slate-800">{Math.round((period.otHolidayRate || 0) * 1000) / 10}%</td>
+                            <td className="p-2 text-center font-mono font-bold text-slate-800">{Math.round((period.otNightBonusRate || 0) * 1000) / 10}%</td>
+                            <td className="p-2 text-slate-600 max-w-[160px] truncate" title={period.note}>{period.note || '—'}</td>
+                            <td className="p-2 text-center">
+                              {canEditSettings && (
+                                <div className="flex items-center justify-center gap-1">
+                                  <button type="button" onClick={() => handleOpenEditOtPeriod(period)} className="p-1 text-blue-600 hover:bg-blue-50 rounded cursor-pointer" title="Chỉnh sửa"><Pencil className="w-3.5 h-3.5" /></button>
+                                  <button type="button" onClick={() => handleDeleteOtPeriod(period.id)} className="p-1 text-red-500 hover:bg-red-50 rounded cursor-pointer" title="Xóa"><Trash2 className="w-3.5 h-3.5" /></button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
 
           {/* Tax & Deductions */}
@@ -1663,57 +2333,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
               <h3 className="text-sm font-bold uppercase text-slate-800 tracking-wider flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>Mức Giảm Trừ Gia Cảnh & Tỷ Lệ Trích Đóng Bảo Hiểm Xã Hội</span>
+                <span>Mức Giảm Trừ Gia Cảnh & Định Mức Ăn Ca</span>
               </h3>
-              {canEditSettings && (
-                <div className="flex items-center gap-2 flex-wrap text-xs">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormData(prev => ({
-                        ...prev,
-                        socialInsRateEmployee: 8.0,
-                        healthInsRateEmployee: 1.5,
-                        unemploymentInsRateEmployee: 1.0,
-                        socialInsRateEmployer: 17.5,
-                        healthInsRateEmployer: 3.0,
-                        unemploymentInsRateEmployer: 1.0,
-                        tradeUnionRateEmployer: 2.0
-                      }));
-                    }}
-                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg transition-colors cursor-pointer border border-slate-300"
-                  >
-                    Chuẩn Luật (10.5% / 23.5%)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormData(prev => ({
-                        ...prev,
-                        unemploymentInsRateEmployee: 0,
-                        unemploymentInsRateEmployer: 0
-                      }));
-                    }}
-                    className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold rounded-lg transition-colors cursor-pointer border border-amber-200"
-                    title="Áp dụng chính sách hỗ trợ miễn nộp BHTN"
-                  >
-                    Miễn BHTN (0%)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormData(prev => ({
-                        ...prev,
-                        tradeUnionRateEmployer: 0
-                      }));
-                    }}
-                    className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold rounded-lg transition-colors cursor-pointer border border-blue-200"
-                    title="Chưa thành lập công đoàn cơ sở"
-                  >
-                    KPCĐ (0%)
-                  </button>
-                </div>
-              )}
             </div>
 
             {/* Giảm trừ gia cảnh & Định mức tiền ăn ca */}
@@ -1768,6 +2389,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
               </div>
             </div>
 
+            {/* Cấu hình Mức Giảm Trừ Gia Cảnh Theo Từng Thời Điểm */}
+            <div className="p-3.5 bg-teal-50/50 rounded-xl border border-teal-200 space-y-2.5">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <CalendarRange className="w-4 h-4 text-teal-700" />
+                  <span className="font-bold text-slate-800 text-xs">
+                    Cấu Hình Mức Giảm Trừ Gia Cảnh Theo Từng Thời Điểm (Từ Tháng → Đến Tháng)
+                  </span>
+                  <span className="px-2 py-0.5 bg-teal-100 text-teal-800 rounded-full font-bold text-[10px] border border-teal-200">
+                    {(formData.familyDeductionPeriods?.length || 0)} giai đoạn
+                  </span>
+                </div>
+                {canEditSettings && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAddFamilyDedPeriod}
+                    className="flex items-center gap-1 px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Thêm Giai Đoạn Gia Cảnh</span>
+                  </button>
+                )}
+              </div>
+              <div className="overflow-x-auto bg-white rounded-lg border border-teal-200">
+                <table className="w-full text-[11px] text-left border-collapse">
+                  <thead className="bg-teal-100/70 text-teal-950 font-bold border-b border-teal-200">
+                    <tr>
+                      <th className="p-2">Tên Giai Đoạn</th>
+                      <th className="p-2 text-center">Thời Gian Áp Dụng</th>
+                      <th className="p-2 text-right">Giảm Trừ Bản Thân</th>
+                      <th className="p-2 text-right">Giảm Trừ NPT</th>
+                      <th className="p-2 text-right">Định Mức Ăn Ca</th>
+                      <th className="p-2">Ghi Chú</th>
+                      <th className="p-2 text-center w-20">Thao Tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-teal-100">
+                    {(!formData.familyDeductionPeriods || formData.familyDeductionPeriods.length === 0) ? (
+                      <tr>
+                        <td colSpan={7} className="p-3 text-center text-slate-500 italic">
+                          Chưa có giai đoạn riêng lẻ. Đang áp dụng mức giảm trừ gia cảnh mặc định phía trên cho toàn bộ các tháng.
+                        </td>
+                      </tr>
+                    ) : (
+                      formData.familyDeductionPeriods.map(period => {
+                        const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                        const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                        return (
+                          <tr key={period.id} className="hover:bg-teal-50/40">
+                            <td className="p-2 font-bold text-slate-900">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span>{period.name || 'Giai đoạn gia cảnh'}</span>
+                                {isActive && (
+                                  <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="p-2 font-mono text-center">
+                              <span className="font-bold">{period.fromMonth}</span>
+                              <span className="mx-1 text-slate-400">→</span>
+                              {period.toMonth ? <span className="font-bold">{period.toMonth}</span> : <span className="text-emerald-700 font-semibold">Đang áp dụng</span>}
+                            </td>
+                            <td className="p-2 text-right font-mono font-bold text-emerald-700">{formatVND(period.personalDeduction)}</td>
+                            <td className="p-2 text-right font-mono font-bold text-emerald-700">{formatVND(period.dependentDeduction)}</td>
+                            <td className="p-2 text-right font-mono font-bold text-amber-700">{formatVND(period.monthlyMealFlatRate ?? formData.monthlyMealFlatRate ?? 1200000)}</td>
+                            <td className="p-2 text-slate-600 max-w-[160px] truncate" title={period.note}>{period.note || '—'}</td>
+                            <td className="p-2 text-center">
+                              {canEditSettings && (
+                                <div className="flex items-center justify-center gap-1">
+                                  <button type="button" onClick={() => handleOpenEditFamilyDedPeriod(period)} className="p-1 text-blue-600 hover:bg-blue-50 rounded cursor-pointer" title="Chỉnh sửa"><Pencil className="w-3.5 h-3.5" /></button>
+                                  <button type="button" onClick={() => handleDeleteFamilyDedPeriod(period.id)} className="p-1 text-red-500 hover:bg-red-50 rounded cursor-pointer" title="Xóa"><Trash2 className="w-3.5 h-3.5" /></button>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             {/* Biểu thuế lũy tiến từng phần */}
             <div className="p-4 bg-indigo-50/50 rounded-xl border border-indigo-200/80 space-y-3">
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pb-2 border-b border-indigo-200">
@@ -1777,18 +2481,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     Biểu Thuế Lũy Tiến Từng Phần (Thu nhập từ tiền lương, tiền công)
                   </span>
                   <span className="text-[11px] text-slate-500">
-                    Đang áp dụng: <strong>{(formData.taxBrackets && formData.taxBrackets.length > 0) ? formData.taxBrackets.length : 5} bậc thuế (Chuẩn hiện hành)</strong>
+                    Đang áp dụng mặc định: <strong>{(formData.taxBrackets && formData.taxBrackets.length > 0) ? formData.taxBrackets.length : 5} bậc thuế (Chuẩn hiện hành)</strong>
                   </span>
                 </div>
                 {canEditSettings && (
-                  <button
-                    type="button"
-                    onClick={() => setIsTaxBracketsModalOpen(true)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
-                  >
-                    <Sliders className="w-3.5 h-3.5" />
-                    <span>Chỉnh Sửa Biểu Thuế Lũy Tiến</span>
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTaxBracketPeriod(null);
+                        setIsTaxBracketsModalOpen(true);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      <span>Chỉnh Sửa Biểu Thuế Lũy Tiến</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddTaxBracketPeriod}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold text-xs rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm Giai Đoạn Biểu Thuế</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1806,6 +2523,74 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   </div>
                 ))}
               </div>
+
+              {/* Giai đoạn biểu thuế lũy tiến theo thời gian */}
+              <div className="pt-2 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+                  <CalendarRange className="w-4 h-4 text-indigo-600" />
+                  <span>Cấu Hình Biểu Thuế Lũy Tiến Theo Từng Thời Điểm (Từ Tháng → Đến Tháng)</span>
+                  <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full font-bold text-[10px] border border-indigo-200">
+                    {(formData.taxBracketPeriods?.length || 0)} giai đoạn
+                  </span>
+                </div>
+                <div className="overflow-x-auto bg-white rounded-lg border border-indigo-200">
+                  <table className="w-full text-[11px] text-left border-collapse">
+                    <thead className="bg-indigo-100/70 text-indigo-950 font-bold border-b border-indigo-200">
+                      <tr>
+                        <th className="p-2">Tên Giai Đoạn</th>
+                        <th className="p-2 text-center">Thời Gian Áp Dụng</th>
+                        <th className="p-2 text-center">Số Bậc Thuế</th>
+                        <th className="p-2">Tóm Tắt Thuế Suất</th>
+                        <th className="p-2">Ghi Chú</th>
+                        <th className="p-2 text-center w-20">Thao Tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-indigo-100">
+                      {(!formData.taxBracketPeriods || formData.taxBracketPeriods.length === 0) ? (
+                        <tr>
+                          <td colSpan={6} className="p-3 text-center text-slate-500 italic">
+                            Chưa có giai đoạn riêng lẻ. Đang áp dụng biểu thuế mặc định phía trên cho toàn bộ các tháng.
+                          </td>
+                        </tr>
+                      ) : (
+                        formData.taxBracketPeriods.map(period => {
+                          const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                          const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                          const ratesSummary = (period.brackets || []).map(b => `${b.rate > 1 ? b.rate : Math.round(b.rate * 100)}%`).join(' → ');
+                          return (
+                            <tr key={period.id} className="hover:bg-indigo-50/40">
+                              <td className="p-2 font-bold text-slate-900">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>{period.name || 'Giai đoạn biểu thuế'}</span>
+                                  {isActive && (
+                                    <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="p-2 font-mono text-center">
+                                <span className="font-bold">{period.fromMonth}</span>
+                                <span className="mx-1 text-slate-400">→</span>
+                                {period.toMonth ? <span className="font-bold">{period.toMonth}</span> : <span className="text-emerald-700 font-semibold">Đang áp dụng</span>}
+                              </td>
+                              <td className="p-2 text-center font-bold text-indigo-800">{period.brackets?.length || 0} bậc</td>
+                              <td className="p-2 font-mono text-indigo-900">{ratesSummary}</td>
+                              <td className="p-2 text-slate-600 max-w-[160px] truncate" title={period.note}>{period.note || '—'}</td>
+                              <td className="p-2 text-center">
+                                {canEditSettings && (
+                                  <div className="flex items-center justify-center gap-1">
+                                    <button type="button" onClick={() => handleOpenEditTaxBracketPeriod(period)} className="p-1 text-blue-600 hover:bg-blue-50 rounded cursor-pointer" title="Chỉnh sửa"><Pencil className="w-3.5 h-3.5" /></button>
+                                    <button type="button" onClick={() => handleDeleteTaxBracketPeriod(period.id)} className="p-1 text-red-500 hover:bg-red-50 rounded cursor-pointer" title="Xóa"><Trash2 className="w-3.5 h-3.5" /></button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
 
             {/* Cấu hình Phương thức khấu trừ % thuế tại nguồn */}
@@ -1820,9 +2605,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     Áp dụng cho hợp đồng dưới 3 tháng, vãng lai, yêu cầu khấu trừ hoặc cá nhân không cư trú
                   </span>
                 </div>
-                <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 rounded-full font-bold text-[10px] border border-amber-300">
-                  Mặc định: {formData.taxWithholdingRateResident ?? 10}%
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 rounded-full font-bold text-[10px] border border-amber-300">
+                    Mặc định: {formData.taxWithholdingRateResident ?? 10}%
+                  </span>
+                  {canEditSettings && (
+                    <button
+                      type="button"
+                      onClick={handleOpenAddTaxWithholdingPeriod}
+                      className="flex items-center gap-1 px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm Giai Đoạn Khấu Trừ</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Form nhập thông số khấu trừ tại nguồn */}
@@ -1890,6 +2687,75 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 </div>
               </div>
 
+              {/* Khấu Trừ % Thuế Tại Nguồn Theo Từng Thời Điểm */}
+              <div className="pt-1 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+                  <CalendarRange className="w-4 h-4 text-amber-700" />
+                  <span>Khấu Trừ % Thuế Tại Nguồn Theo Từng Thời Điểm (Từ Tháng → Đến Tháng)</span>
+                  <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-full font-bold text-[10px] border border-amber-200">
+                    {(formData.taxWithholdingPeriods?.length || 0)} giai đoạn
+                  </span>
+                </div>
+                <div className="overflow-x-auto bg-white rounded-lg border border-amber-200">
+                  <table className="w-full text-[11px] text-left border-collapse">
+                    <thead className="bg-amber-100/70 text-amber-950 font-bold border-b border-amber-200">
+                      <tr>
+                        <th className="p-2">Tên Giai Đoạn</th>
+                        <th className="p-2 text-center">Thời Gian Áp Dụng</th>
+                        <th className="p-2 text-center">Khấu Trừ Cư Trú</th>
+                        <th className="p-2 text-right">Ngưỡng Chi Trả</th>
+                        <th className="p-2 text-center">Không Cư Trú</th>
+                        <th className="p-2">Ghi Chú</th>
+                        <th className="p-2 text-center w-20">Thao Tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-amber-100">
+                      {(!formData.taxWithholdingPeriods || formData.taxWithholdingPeriods.length === 0) ? (
+                        <tr>
+                          <td colSpan={7} className="p-3 text-center text-slate-500 italic">
+                            Chưa có giai đoạn riêng lẻ. Đang áp dụng cấu hình khấu trừ tại nguồn mặc định phía trên.
+                          </td>
+                        </tr>
+                      ) : (
+                        formData.taxWithholdingPeriods.map(period => {
+                          const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                          const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                          return (
+                            <tr key={period.id} className="hover:bg-amber-50/40">
+                              <td className="p-2 font-bold text-slate-900">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>{period.name || 'Giai đoạn khấu trừ'}</span>
+                                  {isActive && (
+                                    <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="p-2 font-mono text-center">
+                                <span className="font-bold">{period.fromMonth}</span>
+                                <span className="mx-1 text-slate-400">→</span>
+                                {period.toMonth ? <span className="font-bold">{period.toMonth}</span> : <span className="text-emerald-700 font-semibold">Đang áp dụng</span>}
+                              </td>
+                              <td className="p-2 text-center font-mono font-bold text-amber-800">{period.taxWithholdingRateResident}%</td>
+                              <td className="p-2 text-right font-mono font-bold text-slate-800">{formatVND(period.taxWithholdingThreshold)}</td>
+                              <td className="p-2 text-center font-mono font-bold text-rose-700">{period.taxWithholdingRateNonResident}%</td>
+                              <td className="p-2 text-slate-600 max-w-[160px] truncate" title={period.note}>{period.note || '—'}</td>
+                              <td className="p-2 text-center">
+                                {canEditSettings && (
+                                  <div className="flex items-center justify-center gap-1">
+                                    <button type="button" onClick={() => handleOpenEditTaxWithholdingPeriod(period)} className="p-1 text-blue-600 hover:bg-blue-50 rounded cursor-pointer" title="Chỉnh sửa"><Pencil className="w-3.5 h-3.5" /></button>
+                                    <button type="button" onClick={() => handleDeleteTaxWithholdingPeriod(period.id)} className="p-1 text-red-500 hover:bg-red-50 rounded cursor-pointer" title="Xóa"><Trash2 className="w-3.5 h-3.5" /></button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
               {/* Hướng dẫn pháp lý */}
               <div className="p-3 bg-white/80 rounded-lg border border-amber-200 text-[11px] text-amber-950 space-y-1">
                 <div className="font-bold text-amber-900 flex items-center gap-1.5">
@@ -1918,14 +2784,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   </span>
                 </div>
                 {canEditSettings && (
-                  <button
-                    type="button"
-                    onClick={() => setIsTaxExemptionModalOpen(true)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Chỉnh Sửa Thiết Lập Miễn Thuế</span>
-                  </button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingTaxExemptionPeriod(null);
+                        setIsTaxExemptionModalOpen(true);
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Chỉnh Sửa Thiết Lập Miễn Thuế</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddTaxExemptionPeriod}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm Giai Đoạn Miễn Thuế</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1983,310 +2862,457 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   </div>
                 );
               })()}
-            </div>
 
-            {/* Editable Insurance Rates Grids */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
-              {/* Tỷ lệ NLĐ */}
-              <div className="p-4 bg-orange-50/50 rounded-xl border border-orange-200/80 space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-orange-200">
-                  <div>
-                    <span className="font-bold text-slate-900 block text-xs">1. Tỷ Lệ Trích Đóng Người Lao Động (NLĐ)</span>
-                    <span className="text-[11px] text-slate-500">Khấu trừ trực tiếp vào thu nhập của nhân viên</span>
-                  </div>
-                  <span className="px-2.5 py-1 bg-red-100 text-red-700 rounded-lg font-mono font-black text-xs">
-                    Tổng: {((formData.socialInsRateEmployee || 0) + (formData.healthInsRateEmployee || 0) + (formData.unemploymentInsRateEmployee || 0)).toFixed(1).replace(/\.0$/, '')}%
+              {/* Thu Nhập Miễn Thuế TNCN Theo Từng Thời Điểm */}
+              <div className="pt-2 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-emerald-950">
+                  <CalendarRange className="w-4 h-4 text-emerald-700" />
+                  <span>Thu Nhập Miễn Thuế TNCN Theo Từng Thời Điểm (Từ Tháng → Đến Tháng)</span>
+                  <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full font-bold text-[10px] border border-emerald-200">
+                    {(formData.taxExemptionPeriods?.length || 0)} giai đoạn
                   </span>
                 </div>
-
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">BHXH NLĐ (%)</label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        disabled={!canEditSettings}
-                        value={formData.socialInsRateEmployee}
-                        onChange={e => setFormData({ ...formData, socialInsRateEmployee: Math.max(0, Number(e.target.value)) })}
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
-                      />
-                      <span className="font-bold text-slate-500">%</span>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 8.0%</span>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">BHYT NLĐ (%)</label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        disabled={!canEditSettings}
-                        value={formData.healthInsRateEmployee}
-                        onChange={e => setFormData({ ...formData, healthInsRateEmployee: Math.max(0, Number(e.target.value)) })}
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
-                      />
-                      <span className="font-bold text-slate-500">%</span>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.5%</span>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">BHTN NLĐ (%)</label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        disabled={!canEditSettings}
-                        value={formData.unemploymentInsRateEmployee}
-                        onChange={e => setFormData({ ...formData, unemploymentInsRateEmployee: Math.max(0, Number(e.target.value)) })}
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
-                      />
-                      <span className="font-bold text-slate-500">%</span>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.0%</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Tỷ lệ NSDLĐ */}
-              <div className="p-4 bg-blue-50/50 rounded-xl border border-blue-200/80 space-y-3">
-                <div className="flex items-center justify-between pb-2 border-b border-blue-200">
-                  <div>
-                    <span className="font-bold text-slate-900 block text-xs">2. Tỷ Lệ Trích Đóng Doanh Nghiệp (NSDLĐ)</span>
-                    <span className="text-[11px] text-slate-500">Chi phí bảo hiểm và kinh phí công đoàn DN chi trả</span>
-                  </div>
-                  <span className="px-2.5 py-1 bg-blue-100 text-blue-800 rounded-lg font-mono font-black text-xs">
-                    Tổng: {((formData.socialInsRateEmployer || 0) + (formData.healthInsRateEmployer || 0) + (formData.unemploymentInsRateEmployer || 0) + (formData.tradeUnionRateEmployer || 0)).toFixed(1).replace(/\.0$/, '')}%
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-4 gap-2.5">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">BHXH DN</label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        disabled={!canEditSettings}
-                        value={formData.socialInsRateEmployer}
-                        onChange={e => setFormData({ ...formData, socialInsRateEmployer: Math.max(0, Number(e.target.value)) })}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                      />
-                      <span className="font-bold text-slate-500 text-[11px]">%</span>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 17.5%</span>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">BHYT DN</label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        disabled={!canEditSettings}
-                        value={formData.healthInsRateEmployer}
-                        onChange={e => setFormData({ ...formData, healthInsRateEmployer: Math.max(0, Number(e.target.value)) })}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                      />
-                      <span className="font-bold text-slate-500 text-[11px]">%</span>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 3.0%</span>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">BHTN DN</label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        disabled={!canEditSettings}
-                        value={formData.unemploymentInsRateEmployer}
-                        onChange={e => setFormData({ ...formData, unemploymentInsRateEmployer: Math.max(0, Number(e.target.value)) })}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                      />
-                      <span className="font-bold text-slate-500 text-[11px]">%</span>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.0%</span>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">KPCĐ DN</label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.1}
-                        disabled={!canEditSettings}
-                        value={formData.tradeUnionRateEmployer}
-                        onChange={e => setFormData({ ...formData, tradeUnionRateEmployer: Math.max(0, Number(e.target.value)) })}
-                        className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                      />
-                      <span className="font-bold text-slate-500 text-[11px]">%</span>
-                    </div>
-                    <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 2.0%</span>
-                  </div>
+                <div className="overflow-x-auto bg-white rounded-lg border border-emerald-200">
+                  <table className="w-full text-[11px] text-left border-collapse">
+                    <thead className="bg-emerald-100/70 text-emerald-950 font-bold border-b border-emerald-200">
+                      <tr>
+                        <th className="p-2">Tên Giai Đoạn</th>
+                        <th className="p-2 text-center">Thời Gian Áp Dụng</th>
+                        <th className="p-2 text-center">Trần OT (Tháng / Năm)</th>
+                        <th className="p-2 text-right">Trần Ăn Ca</th>
+                        <th className="p-2 text-right">Trần Trang Phục</th>
+                        <th className="p-2">Ghi Chú</th>
+                        <th className="p-2 text-center w-20">Thao Tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-emerald-100">
+                      {(!formData.taxExemptionPeriods || formData.taxExemptionPeriods.length === 0) ? (
+                        <tr>
+                          <td colSpan={7} className="p-3 text-center text-slate-500 italic">
+                            Chưa có giai đoạn riêng lẻ. Đang áp dụng thiết lập miễn thuế TNCN mặc định phía trên.
+                          </td>
+                        </tr>
+                      ) : (
+                        formData.taxExemptionPeriods.map(period => {
+                          const curKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                          const isActive = curKey >= period.fromMonth && (!period.toMonth || curKey <= period.toMonth);
+                          const r = period.rules || DEFAULT_TAX_EXEMPTION_RULES;
+                          return (
+                            <tr key={period.id} className="hover:bg-emerald-50/40">
+                              <td className="p-2 font-bold text-slate-900">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span>{period.name || 'Giai đoạn miễn thuế'}</span>
+                                  {isActive && (
+                                    <span className="px-1.5 py-0.5 bg-emerald-100 text-emerald-800 rounded text-[9px] font-bold">Tháng hiện tại</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="p-2 font-mono text-center">
+                                <span className="font-bold">{period.fromMonth}</span>
+                                <span className="mx-1 text-slate-400">→</span>
+                                {period.toMonth ? <span className="font-bold">{period.toMonth}</span> : <span className="text-emerald-700 font-semibold">Đang áp dụng</span>}
+                              </td>
+                              <td className="p-2 text-center font-mono font-bold text-slate-800">
+                                {r.otMonthlyHoursCap ?? 40}h / {r.otYearlyHoursCap ?? 200}h
+                              </td>
+                              <td className="p-2 text-right font-mono font-bold text-emerald-700">
+                                {r.mealExemptMode === 'capped' ? formatVND(r.mealExemptMonthlyCap || 0) : r.mealExemptMode === 'fully_exempt' ? 'Miễn 100%' : 'Tính thuế'}
+                              </td>
+                              <td className="p-2 text-right font-mono font-bold text-slate-800">
+                                {r.uniformExemptMode === 'capped' ? formatVND(r.uniformExemptMonthlyCap || 0) : r.uniformExemptMode === 'fully_exempt' ? 'Miễn 100%' : 'Tính thuế'}
+                              </td>
+                              <td className="p-2 text-slate-600 max-w-[160px] truncate" title={period.note}>{period.note || '—'}</td>
+                              <td className="p-2 text-center">
+                                {canEditSettings && (
+                                  <div className="flex items-center justify-center gap-1">
+                                    <button type="button" onClick={() => handleOpenEditTaxExemptionPeriod(period)} className="p-1 text-blue-600 hover:bg-blue-50 rounded cursor-pointer" title="Chỉnh sửa"><Pencil className="w-3.5 h-3.5" /></button>
+                                    <button type="button" onClick={() => handleDeleteTaxExemptionPeriod(period.id)} className="p-1 text-red-500 hover:bg-red-50 rounded cursor-pointer" title="Xóa"><Trash2 className="w-3.5 h-3.5" /></button>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
 
-            {/* Total Summary Callout */}
-            <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
-                <span>
-                  <strong>Tổng Tỷ Lệ Toàn Đơn Vị (NLĐ + DN):</strong>{' '}
-                  {((formData.socialInsRateEmployee || 0) + (formData.healthInsRateEmployee || 0) + (formData.unemploymentInsRateEmployee || 0) + (formData.socialInsRateEmployer || 0) + (formData.healthInsRateEmployer || 0) + (formData.unemploymentInsRateEmployer || 0) + (formData.tradeUnionRateEmployer || 0)).toFixed(1).replace(/\.0$/, '')}% quỹ lương đóng bảo hiểm
-                </span>
-              </div>
-              <span className="text-[11px] text-emerald-700 font-semibold italic">
-                Cập nhật tự động vào Bảng lương & Báo cáo BHXH khi Lưu Cài Đặt
+      {/* Tab 3: Insurance Rules (Cơ sở tính BHXH) */}
+      {activeTab === 'insurance_rules' && (
+        <div className="bg-white p-6 rounded-b-2xl border border-t-0 border-slate-200 shadow-xs space-y-6">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pb-3 border-b border-slate-200">
+            <div>
+              <h3 className="text-sm font-bold uppercase text-slate-800 tracking-wider flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <span>Cơ Sở Tính & Tỷ Lệ Trích Đóng Bảo Hiểm Xã Hội (BHXH, BHYT, BHTN, KPCĐ)</span>
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Thiết lập tỷ lệ mặc định cho Người lao động, Doanh nghiệp và các giai đoạn thay đổi tỷ lệ đóng theo từng thời điểm (đồng bộ hai chiều lên Google Sheets)
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap text-xs">
+              <span className="text-[11px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full font-semibold border border-emerald-200">
+                Tháng hiện tại: Tháng {formData.currentMonth}/{formData.currentYear}
               </span>
-            </div>
-
-            {/* Giai đoạn áp dụng tỷ lệ đóng BHXH theo từng thời điểm (Từ tháng... đến tháng...) */}
-            <div className="p-4 bg-purple-50/50 rounded-xl border border-purple-200/80 space-y-4">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-purple-200">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <CalendarRange className="w-4 h-4 text-purple-700" />
-                    <span className="font-bold text-slate-900 text-xs">
-                      Cấu Hình Tỷ Lệ Đóng BHXH Theo Từng Thời Điểm (Từ Tháng Đến Tháng)
-                    </span>
-                    <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded-full font-bold text-[10px] border border-purple-300">
-                      {(formData.insuranceRatePeriods?.length || 0)} giai đoạn
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-600">
-                    Khi quy định pháp luật hoặc tỷ lệ đóng thay đổi theo từng thời kỳ (ví dụ chính sách hỗ trợ giảm BHTN, điều chỉnh Luật BHXH mới...), hệ thống tự động áp dụng đúng tỷ lệ của từng tháng khi tính <strong>Bảng lương</strong> và <strong>Báo cáo BHXH cả năm</strong>.
-                  </p>
-                </div>
-
-                {canEditSettings && (
+              {canEditSettings && (
+                <>
                   <button
                     type="button"
-                    onClick={handleOpenAddPeriod}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-lg shadow-xs transition-colors cursor-pointer shrink-0"
+                    onClick={() => {
+                      setFormData(prev => ({
+                        ...prev,
+                        socialInsRateEmployee: 8.0,
+                        healthInsRateEmployee: 1.5,
+                        unemploymentInsRateEmployee: 1.0,
+                        socialInsRateEmployer: 17.5,
+                        healthInsRateEmployer: 3.0,
+                        unemploymentInsRateEmployer: 1.0,
+                        tradeUnionRateEmployer: 2.0
+                      }));
+                    }}
+                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg transition-colors cursor-pointer border border-slate-300"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Thêm Giai Đoạn Mới</span>
+                    Chuẩn Luật (10.5% / 23.5%)
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormData(prev => ({
+                        ...prev,
+                        unemploymentInsRateEmployee: 0,
+                        unemploymentInsRateEmployer: 0
+                      }));
+                    }}
+                    className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold rounded-lg transition-colors cursor-pointer border border-amber-200"
+                    title="Áp dụng chính sách hỗ trợ miễn nộp BHTN"
+                  >
+                    Miễn BHTN (0%)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormData(prev => ({
+                        ...prev,
+                        tradeUnionRateEmployer: 0
+                      }));
+                    }}
+                    className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold rounded-lg transition-colors cursor-pointer border border-blue-200"
+                    title="Chưa thành lập công đoàn cơ sở"
+                  >
+                    KPCĐ (0%)
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Editable Insurance Rates Grids */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+            {/* Tỷ lệ NLĐ */}
+            <div className="p-4 bg-orange-50/50 rounded-xl border border-orange-200/80 space-y-3">
+              <div className="flex items-center justify-between pb-2 border-b border-orange-200">
+                <div>
+                  <span className="font-bold text-slate-900 block text-xs">1. Tỷ Lệ Trích Đóng Người Lao Động (NLĐ)</span>
+                  <span className="text-[11px] text-slate-500">Khấu trừ trực tiếp vào thu nhập của nhân viên</span>
+                </div>
+                <span className="px-2.5 py-1 bg-red-100 text-red-700 rounded-lg font-mono font-black text-xs">
+                  Tổng: {((formData.socialInsRateEmployee || 0) + (formData.healthInsRateEmployee || 0) + (formData.unemploymentInsRateEmployee || 0)).toFixed(1).replace(/\.0$/, '')}%
+                </span>
               </div>
 
-              {/* Table of periods */}
-              <div className="overflow-x-auto bg-white rounded-lg border border-purple-200 shadow-2xs">
-                <table className="w-full text-xs text-left border-collapse">
-                  <thead className="bg-purple-100/70 text-purple-950 font-bold border-b border-purple-200 text-[11px]">
-                    <tr>
-                      <th className="p-2.5">Tên Giai Đoạn / Căn Cứ</th>
-                      <th className="p-2.5 text-center min-w-[150px]">Thời Gian Áp Dụng</th>
-                      <th className="p-2.5 text-center min-w-[120px] bg-red-50 text-red-950">NLĐ Đóng (%)</th>
-                      <th className="p-2.5 text-center min-w-[140px] bg-blue-50 text-blue-950">DN Đóng (%)</th>
-                      <th className="p-2.5 text-center min-w-[100px] bg-purple-200/80 font-black">Tổng Nộp (%)</th>
-                      <th className="p-2.5">Ghi Chú</th>
-                      <th className="p-2.5 text-center w-24">Thao Tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-purple-100 text-[11px]">
-                    {(!formData.insuranceRatePeriods || formData.insuranceRatePeriods.length === 0) ? (
-                      <tr>
-                        <td colSpan={7} className="p-6 text-center text-slate-500 italic">
-                          Chưa thiết lập giai đoạn riêng lẻ. Hệ thống hiện đang áp dụng tỷ lệ chuẩn chung phía trên cho toàn bộ các tháng.
-                        </td>
-                      </tr>
-                    ) : (
-                      formData.insuranceRatePeriods.map((period) => {
-                        const empSum = Number(((period.socialInsRateEmployee || 0) + (period.healthInsRateEmployee || 0) + (period.unemploymentInsRateEmployee || 0)).toFixed(2));
-                        const erSum = Number(((period.socialInsRateEmployer || 0) + (period.healthInsRateEmployer || 0) + (period.unemploymentInsRateEmployer || 0) + (period.tradeUnionRateEmployer || 0)).toFixed(2));
-                        const totalSum = Number((empSum + erSum).toFixed(2));
-                        const currentMonthKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
-                        const isCurrentActive = (!period.toMonth || currentMonthKey <= period.toMonth) && (currentMonthKey >= period.fromMonth);
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">BHXH NLĐ (%)</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      disabled={!canEditSettings}
+                      value={formData.socialInsRateEmployee}
+                      onChange={e => setFormData({ ...formData, socialInsRateEmployee: Math.max(0, Number(e.target.value)) })}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                    />
+                    <span className="font-bold text-slate-500">%</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 8.0%</span>
+                </div>
 
-                        return (
-                          <tr key={period.id} className="hover:bg-purple-50/40 transition-colors">
-                            <td className="p-2.5 font-bold text-slate-900">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span>{period.name || 'Giai đoạn áp dụng'}</span>
-                                {isCurrentActive && (
-                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                                    Tháng hiện tại
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="p-2.5 font-mono text-center">
-                              <span className="font-bold text-purple-900">{period.fromMonth}</span>
-                              <span className="text-slate-400 mx-1">→</span>
-                              {period.toMonth ? (
-                                <span className="font-bold text-purple-900">{period.toMonth}</span>
-                              ) : (
-                                <span className="inline-block px-1.5 py-0.5 bg-emerald-50 text-emerald-700 rounded font-semibold text-[10px]">
-                                  Đang áp dụng
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">BHYT NLĐ (%)</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      disabled={!canEditSettings}
+                      value={formData.healthInsRateEmployee}
+                      onChange={e => setFormData({ ...formData, healthInsRateEmployee: Math.max(0, Number(e.target.value)) })}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                    />
+                    <span className="font-bold text-slate-500">%</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.5%</span>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">BHTN NLĐ (%)</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      disabled={!canEditSettings}
+                      value={formData.unemploymentInsRateEmployee}
+                      onChange={e => setFormData({ ...formData, unemploymentInsRateEmployee: Math.max(0, Number(e.target.value)) })}
+                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                    />
+                    <span className="font-bold text-slate-500">%</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.0%</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Tỷ lệ NSDLĐ */}
+            <div className="p-4 bg-blue-50/50 rounded-xl border border-blue-200/80 space-y-3">
+              <div className="flex items-center justify-between pb-2 border-b border-blue-200">
+                <div>
+                  <span className="font-bold text-slate-900 block text-xs">2. Tỷ Lệ Trích Đóng Doanh Nghiệp (NSDLĐ)</span>
+                  <span className="text-[11px] text-slate-500">Chi phí bảo hiểm và kinh phí công đoàn DN chi trả</span>
+                </div>
+                <span className="px-2.5 py-1 bg-blue-100 text-blue-800 rounded-lg font-mono font-black text-xs">
+                  Tổng: {((formData.socialInsRateEmployer || 0) + (formData.healthInsRateEmployer || 0) + (formData.unemploymentInsRateEmployer || 0) + (formData.tradeUnionRateEmployer || 0)).toFixed(1).replace(/\.0$/, '')}%
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2.5">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">BHXH DN</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      disabled={!canEditSettings}
+                      value={formData.socialInsRateEmployer}
+                      onChange={e => setFormData({ ...formData, socialInsRateEmployer: Math.max(0, Number(e.target.value)) })}
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                    <span className="font-bold text-slate-500 text-[11px]">%</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 17.5%</span>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">BHYT DN</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      disabled={!canEditSettings}
+                      value={formData.healthInsRateEmployer}
+                      onChange={e => setFormData({ ...formData, healthInsRateEmployer: Math.max(0, Number(e.target.value)) })}
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                    <span className="font-bold text-slate-500 text-[11px]">%</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 3.0%</span>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">BHTN DN</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      disabled={!canEditSettings}
+                      value={formData.unemploymentInsRateEmployer}
+                      onChange={e => setFormData({ ...formData, unemploymentInsRateEmployer: Math.max(0, Number(e.target.value)) })}
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                    <span className="font-bold text-slate-500 text-[11px]">%</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.0%</span>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">KPCĐ DN</label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={0.1}
+                      disabled={!canEditSettings}
+                      value={formData.tradeUnionRateEmployer}
+                      onChange={e => setFormData({ ...formData, tradeUnionRateEmployer: Math.max(0, Number(e.target.value)) })}
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                    />
+                    <span className="font-bold text-slate-500 text-[11px]">%</span>
+                  </div>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 2.0%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Total Summary Callout */}
+          <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                <strong>Tổng Tỷ Lệ Toàn Đơn Vị (NLĐ + DN):</strong>{' '}
+                {((formData.socialInsRateEmployee || 0) + (formData.healthInsRateEmployee || 0) + (formData.unemploymentInsRateEmployee || 0) + (formData.socialInsRateEmployer || 0) + (formData.healthInsRateEmployer || 0) + (formData.unemploymentInsRateEmployer || 0) + (formData.tradeUnionRateEmployer || 0)).toFixed(1).replace(/\.0$/, '')}% quỹ lương đóng bảo hiểm
+              </span>
+            </div>
+            <span className="text-[11px] text-emerald-700 font-semibold italic">
+              Cập nhật tự động vào Bảng lương & Báo cáo BHXH khi Lưu Cài Đặt
+            </span>
+          </div>
+
+          {/* Giai đoạn áp dụng tỷ lệ đóng BHXH theo từng thời điểm (Từ tháng... đến tháng...) */}
+          <div className="p-4 bg-purple-50/50 rounded-xl border border-purple-200/80 space-y-4">
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-3 border-b border-purple-200">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <CalendarRange className="w-4 h-4 text-purple-700" />
+                  <span className="font-bold text-slate-900 text-xs">
+                    Cấu Hình Tỷ Lệ Đóng BHXH Theo Từng Thời Điểm (Từ Tháng Đến Tháng)
+                  </span>
+                  <span className="px-2 py-0.5 bg-purple-100 text-purple-800 rounded-full font-bold text-[10px] border border-purple-300">
+                    {(formData.insuranceRatePeriods?.length || 0)} giai đoạn
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Khi quy định pháp luật hoặc tỷ lệ đóng thay đổi theo từng thời kỳ (ví dụ chính sách hỗ trợ giảm BHTN, điều chỉnh Luật BHXH mới...), hệ thống tự động áp dụng đúng tỷ lệ của từng tháng khi tính <strong>Bảng lương</strong> và <strong>Báo cáo BHXH cả năm</strong>.
+                </p>
+              </div>
+
+              {canEditSettings && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddPeriod}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-lg shadow-xs transition-colors cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Thêm Giai Đoạn Mới</span>
+                </button>
+              )}
+            </div>
+
+            {/* Table of periods */}
+            <div className="overflow-x-auto bg-white rounded-lg border border-purple-200 shadow-2xs">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead className="bg-purple-100/70 text-purple-950 font-bold border-b border-purple-200 text-[11px]">
+                  <tr>
+                    <th className="p-2.5">Tên Giai Đoạn / Căn Cứ</th>
+                    <th className="p-2.5 text-center min-w-[150px]">Thời Gian Áp Dụng</th>
+                    <th className="p-2.5 text-center min-w-[120px] bg-red-50 text-red-950">NLĐ Đóng (%)</th>
+                    <th className="p-2.5 text-center min-w-[140px] bg-blue-50 text-blue-950">DN Đóng (%)</th>
+                    <th className="p-2.5 text-center min-w-[100px] bg-purple-200/80 font-black">Tổng Nộp (%)</th>
+                    <th className="p-2.5">Ghi Chú</th>
+                    <th className="p-2.5 text-center w-24">Thao Tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-purple-100 text-[11px]">
+                  {(!formData.insuranceRatePeriods || formData.insuranceRatePeriods.length === 0) ? (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center text-slate-500 italic">
+                        Chưa thiết lập giai đoạn riêng lẻ. Hệ thống hiện đang áp dụng tỷ lệ chuẩn chung phía trên cho toàn bộ các tháng.
+                      </td>
+                    </tr>
+                  ) : (
+                    formData.insuranceRatePeriods.map((period) => {
+                      const empSum = Number(((period.socialInsRateEmployee || 0) + (period.healthInsRateEmployee || 0) + (period.unemploymentInsRateEmployee || 0)).toFixed(2));
+                      const erSum = Number(((period.socialInsRateEmployer || 0) + (period.healthInsRateEmployer || 0) + (period.unemploymentInsRateEmployer || 0) + (period.tradeUnionRateEmployer || 0)).toFixed(2));
+                      const totalSum = Number((empSum + erSum).toFixed(2));
+                      const currentMonthKey = `${formData.currentYear}-${String(formData.currentMonth).padStart(2, '0')}`;
+                      const isCurrentActive = (!period.toMonth || currentMonthKey <= period.toMonth) && (currentMonthKey >= period.fromMonth);
+
+                      return (
+                        <tr key={period.id} className="hover:bg-purple-50/40 transition-colors">
+                          <td className="p-2.5 font-bold text-slate-900">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span>{period.name || 'Giai đoạn áp dụng'}</span>
+                              {isCurrentActive && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                  Tháng hiện tại
                                 </span>
                               )}
-                            </td>
-                            <td className="p-2.5 text-center bg-red-50/30">
-                              <div className="font-black text-red-700 font-mono text-xs">{empSum}%</div>
-                              <div className="text-[10px] text-slate-500">
-                                BHXH {period.socialInsRateEmployee}% • BHYT {period.healthInsRateEmployee}% • BHTN {period.unemploymentInsRateEmployee}%
+                            </div>
+                          </td>
+                          <td className="p-2.5 font-mono text-center">
+                            <span className="font-bold text-purple-900">{period.fromMonth}</span>
+                            <span className="text-slate-400 mx-1">→</span>
+                            {period.toMonth ? (
+                              <span className="font-bold text-purple-900">{period.toMonth}</span>
+                            ) : (
+                              <span className="inline-block px-1.5 py-0.5 bg-emerald-50 text-emerald-700 rounded font-semibold text-[10px]">
+                                Đang áp dụng
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5 text-center bg-red-50/30">
+                            <div className="font-black text-red-700 font-mono text-xs">{empSum}%</div>
+                            <div className="text-[10px] text-slate-500">
+                              BHXH {period.socialInsRateEmployee}% • BHYT {period.healthInsRateEmployee}% • BHTN {period.unemploymentInsRateEmployee}%
+                            </div>
+                          </td>
+                          <td className="p-2.5 text-center bg-blue-50/30">
+                            <div className="font-black text-blue-700 font-mono text-xs">{erSum}%</div>
+                            <div className="text-[10px] text-slate-500">
+                              BHXH {period.socialInsRateEmployer}% • BHYT {period.healthInsRateEmployer}% • BHTN {period.unemploymentInsRateEmployer}% • KPCĐ {period.tradeUnionRateEmployer}%
+                            </div>
+                          </td>
+                          <td className="p-2.5 text-center font-black font-mono text-purple-950 text-xs bg-purple-50/50">
+                            {totalSum}%
+                          </td>
+                          <td className="p-2.5 text-slate-600 max-w-xs truncate" title={period.note}>
+                            {period.note || '—'}
+                          </td>
+                          <td className="p-2.5 text-center">
+                            {canEditSettings && (
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenEditPeriod(period)}
+                                  className="p-1 text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
+                                  title="Chỉnh sửa giai đoạn"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePeriod(period.id)}
+                                  className="p-1 text-red-500 hover:bg-red-50 rounded transition-colors cursor-pointer"
+                                  title="Xóa giai đoạn"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
                               </div>
-                            </td>
-                            <td className="p-2.5 text-center bg-blue-50/30">
-                              <div className="font-black text-blue-700 font-mono text-xs">{erSum}%</div>
-                              <div className="text-[10px] text-slate-500">
-                                BHXH {period.socialInsRateEmployer}% • BHYT {period.healthInsRateEmployer}% • BHTN {period.unemploymentInsRateEmployer}% • KPCĐ {period.tradeUnionRateEmployer}%
-                              </div>
-                            </td>
-                            <td className="p-2.5 text-center font-black font-mono text-purple-950 text-xs bg-purple-50/50">
-                              {totalSum}%
-                            </td>
-                            <td className="p-2.5 text-slate-600 max-w-xs truncate" title={period.note}>
-                              {period.note || '—'}
-                            </td>
-                            <td className="p-2.5 text-center">
-                              {canEditSettings && (
-                                <div className="flex items-center justify-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenEditPeriod(period)}
-                                    className="p-1 text-blue-600 hover:bg-blue-50 rounded transition-colors cursor-pointer"
-                                    title="Chỉnh sửa giai đoạn"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeletePeriod(period.id)}
-                                    className="p-1 text-red-500 hover:bg-red-50 rounded transition-colors cursor-pointer"
-                                    title="Xóa giai đoạn"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -3241,10 +4267,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
       {/* Edit Tax Brackets Modal */}
       <EditTaxBracketsModal
+        key={`settings-tb-${isTaxBracketsModalOpen}-${editingTaxBracketPeriod?.id || 'default'}`}
         isOpen={isTaxBracketsModalOpen}
-        onClose={() => setIsTaxBracketsModalOpen(false)}
+        onClose={() => {
+          setIsTaxBracketsModalOpen(false);
+          setEditingTaxBracketPeriod(null);
+        }}
         settings={formData}
         payrolls={[]}
+        periodConfig={editingTaxBracketPeriod}
+        onSavePeriod={handleSaveTaxBracketPeriod}
         onSave={(updatedBrackets) => {
           const updated = {
             ...formData,
@@ -3257,9 +4289,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
       {/* Edit Tax Exemption Modal */}
       <EditTaxExemptionModal
+        key={`settings-te-${isTaxExemptionModalOpen}-${editingTaxExemptionPeriod?.id || 'default'}`}
         isOpen={isTaxExemptionModalOpen}
-        onClose={() => setIsTaxExemptionModalOpen(false)}
+        onClose={() => {
+          setIsTaxExemptionModalOpen(false);
+          setEditingTaxExemptionPeriod(null);
+        }}
         settings={formData}
+        periodConfig={editingTaxExemptionPeriod}
+        onSavePeriod={handleSaveTaxExemptionPeriod}
         onSave={(updatedRules) => {
           const updated = {
             ...formData,
@@ -3269,6 +4307,414 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
           onUpdateSettings(updated);
         }}
       />
+
+      {/* Modal Thêm Mới / Chỉnh Sửa Giai Đoạn Hệ Số OT */}
+      {otPeriodModal?.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-emerald-100 text-emerald-700 rounded-xl">
+                  <CalendarRange className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {otPeriodModal.id ? 'Chỉnh Sửa Giai Đoạn Hệ Số OT' : 'Thêm Giai Đoạn Hệ Số OT Mới'}
+                  </h3>
+                  <p className="text-xs text-slate-500">Áp dụng hệ số làm thêm giờ theo từng thời điểm</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOtPeriodModal(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveOtPeriod} className="mt-4 space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tên Giai Đoạn *</label>
+                <input
+                  type="text"
+                  required
+                  value={otPeriodModal.name}
+                  onChange={e => setOtPeriodModal({ ...otPeriodModal, name: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-emerald-50/40 p-3.5 rounded-xl border border-emerald-200">
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Từ Tháng *</label>
+                  <input
+                    type="month"
+                    required
+                    value={otPeriodModal.fromMonth}
+                    onChange={e => setOtPeriodModal({ ...otPeriodModal, fromMonth: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Đến Tháng</label>
+                  <input
+                    type="month"
+                    disabled={otPeriodModal.isOngoing}
+                    value={otPeriodModal.toMonth}
+                    onChange={e => setOtPeriodModal({ ...otPeriodModal, toMonth: e.target.value })}
+                    className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono ${otPeriodModal.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
+                  />
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={otPeriodModal.isOngoing}
+                      onChange={e => setOtPeriodModal({ ...otPeriodModal, isOngoing: e.target.checked })}
+                      className="rounded text-emerald-600 cursor-pointer"
+                    />
+                    <span className="font-semibold text-emerald-900">Đang áp dụng đến nay</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ngày thường (%)</label>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={otPeriodModal.otWeekdayRatePercent}
+                    onChange={e => setOtPeriodModal({ ...otPeriodModal, otWeekdayRatePercent: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Nghỉ tuần (%)</label>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={otPeriodModal.otWeekendRatePercent}
+                    onChange={e => setOtPeriodModal({ ...otPeriodModal, otWeekendRatePercent: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Lễ / Tết (%)</label>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={otPeriodModal.otHolidayRatePercent}
+                    onChange={e => setOtPeriodModal({ ...otPeriodModal, otHolidayRatePercent: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ban đêm (+%)</label>
+                  <input
+                    type="number"
+                    step={0.1}
+                    value={otPeriodModal.otNightBonusRatePercent}
+                    onChange={e => setOtPeriodModal({ ...otPeriodModal, otNightBonusRatePercent: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ghi Chú</label>
+                <input
+                  type="text"
+                  value={otPeriodModal.note}
+                  onChange={e => setOtPeriodModal({ ...otPeriodModal, note: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button type="button" onClick={() => setOtPeriodModal(null)} className="px-4 py-2 border border-slate-300 rounded-xl font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">Hủy Bỏ</button>
+                <button type="submit" className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer">
+                  <Save className="w-4 h-4" />
+                  <span>{otPeriodModal.id ? 'Cập Nhật' : 'Lưu Giai Đoạn'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Thêm Mới / Chỉnh Sửa Giai Đoạn Giảm Trừ Gia Cảnh */}
+      {familyDedPeriodModal?.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-teal-100 text-teal-700 rounded-xl">
+                  <CalendarRange className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {familyDedPeriodModal.id ? 'Chỉnh Sửa Giai Đoạn Giảm Trừ Gia Cảnh' : 'Thêm Giai Đoạn Giảm Trừ Gia Cảnh'}
+                  </h3>
+                  <p className="text-xs text-slate-500">Thiết lập mức giảm trừ bản thân, người phụ thuộc & ăn ca theo thời điểm</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFamilyDedPeriodModal(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveFamilyDedPeriod} className="mt-4 space-y-4 text-xs">
+              <div className="flex items-center gap-2 flex-wrap pb-2 border-b border-slate-100">
+                <span className="font-semibold text-slate-600 text-[11px]">Mẫu chọn nhanh:</span>
+                <button
+                  type="button"
+                  onClick={() => setFamilyDedPeriodModal(prev => prev ? { ...prev, name: 'Mức giảm trừ mới (15.5tr / 6.2tr)', personalDeduction: 15500000, dependentDeduction: 6200000, monthlyMealFlatRate: 1200000 } : prev)}
+                  className="px-2 py-1 bg-teal-50 hover:bg-teal-100 text-teal-800 rounded-lg font-semibold border border-teal-200 cursor-pointer"
+                >
+                  15.5tr / 6.2tr (Hiện hành)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFamilyDedPeriodModal(prev => prev ? { ...prev, name: 'NQ 954/2020 (11tr / 4.4tr)', personalDeduction: 11000000, dependentDeduction: 4400000, monthlyMealFlatRate: 730000 } : prev)}
+                  className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-semibold border border-slate-300 cursor-pointer"
+                >
+                  11tr / 4.4tr (Trước 2026)
+                </button>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tên Giai Đoạn *</label>
+                <input
+                  type="text"
+                  required
+                  value={familyDedPeriodModal.name}
+                  onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, name: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-teal-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-teal-50/40 p-3.5 rounded-xl border border-teal-200">
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Từ Tháng *</label>
+                  <input
+                    type="month"
+                    required
+                    value={familyDedPeriodModal.fromMonth}
+                    onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, fromMonth: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Đến Tháng</label>
+                  <input
+                    type="month"
+                    disabled={familyDedPeriodModal.isOngoing}
+                    value={familyDedPeriodModal.toMonth}
+                    onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, toMonth: e.target.value })}
+                    className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono ${familyDedPeriodModal.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
+                  />
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={familyDedPeriodModal.isOngoing}
+                      onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, isOngoing: e.target.checked })}
+                      className="rounded text-teal-600 cursor-pointer"
+                    />
+                    <span className="font-semibold text-teal-900">Đang áp dụng đến nay</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Giảm Trừ Bản Thân (VNĐ)</label>
+                  <input
+                    type="number"
+                    step={500000}
+                    min={0}
+                    value={familyDedPeriodModal.personalDeduction}
+                    onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, personalDeduction: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Giảm Trừ NPT (VNĐ)</label>
+                  <input
+                    type="number"
+                    step={100000}
+                    min={0}
+                    value={familyDedPeriodModal.dependentDeduction}
+                    onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, dependentDeduction: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ăn Ca Miễn Thuế (VNĐ)</label>
+                  <input
+                    type="number"
+                    step={50000}
+                    min={0}
+                    value={familyDedPeriodModal.monthlyMealFlatRate}
+                    onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, monthlyMealFlatRate: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-amber-700"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ghi Chú</label>
+                <input
+                  type="text"
+                  value={familyDedPeriodModal.note}
+                  onChange={e => setFamilyDedPeriodModal({ ...familyDedPeriodModal, note: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button type="button" onClick={() => setFamilyDedPeriodModal(null)} className="px-4 py-2 border border-slate-300 rounded-xl font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">Hủy Bỏ</button>
+                <button type="submit" className="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer">
+                  <Save className="w-4 h-4" />
+                  <span>{familyDedPeriodModal.id ? 'Cập Nhật' : 'Lưu Giai Đoạn'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Thêm Mới / Chỉnh Sửa Giai Đoạn Khấu Trừ % Thuế Tại Nguồn */}
+      {taxWithholdingPeriodModal?.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-amber-100 text-amber-700 rounded-xl">
+                  <CalendarRange className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {taxWithholdingPeriodModal.id ? 'Chỉnh Sửa Giai Đoạn Khấu Trừ Tại Nguồn' : 'Thêm Giai Đoạn Khấu Trừ Tại Nguồn'}
+                  </h3>
+                  <p className="text-xs text-slate-500">Thiết lập % khấu trừ thuế và ngưỡng chi trả theo từng thời điểm</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTaxWithholdingPeriodModal(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTaxWithholdingPeriod} className="mt-4 space-y-4 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Tên Giai Đoạn *</label>
+                <input
+                  type="text"
+                  required
+                  value={taxWithholdingPeriodModal.name}
+                  onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, name: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-amber-50/40 p-3.5 rounded-xl border border-amber-200">
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Từ Tháng *</label>
+                  <input
+                    type="month"
+                    required
+                    value={taxWithholdingPeriodModal.fromMonth}
+                    onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, fromMonth: e.target.value })}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Đến Tháng</label>
+                  <input
+                    type="month"
+                    disabled={taxWithholdingPeriodModal.isOngoing}
+                    value={taxWithholdingPeriodModal.toMonth}
+                    onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, toMonth: e.target.value })}
+                    className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono ${taxWithholdingPeriodModal.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
+                  />
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={taxWithholdingPeriodModal.isOngoing}
+                      onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, isOngoing: e.target.checked })}
+                      className="rounded text-amber-600 cursor-pointer"
+                    />
+                    <span className="font-semibold text-amber-900">Đang áp dụng đến nay</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Khấu Trừ Cư Trú (%)</label>
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={0}
+                    max={100}
+                    value={taxWithholdingPeriodModal.taxWithholdingRateResident}
+                    onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, taxWithholdingRateResident: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-amber-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Ngưỡng Chi Trả (VNĐ)</label>
+                  <input
+                    type="number"
+                    step={500000}
+                    min={0}
+                    value={taxWithholdingPeriodModal.taxWithholdingThreshold}
+                    onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, taxWithholdingThreshold: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-amber-900"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Không Cư Trú (%)</label>
+                  <input
+                    type="number"
+                    step={0.5}
+                    min={0}
+                    max={100}
+                    value={taxWithholdingPeriodModal.taxWithholdingRateNonResident}
+                    onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, taxWithholdingRateNonResident: Number(e.target.value) })}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-rose-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ghi Chú</label>
+                <input
+                  type="text"
+                  value={taxWithholdingPeriodModal.note}
+                  onChange={e => setTaxWithholdingPeriodModal({ ...taxWithholdingPeriodModal, note: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button type="button" onClick={() => setTaxWithholdingPeriodModal(null)} className="px-4 py-2 border border-slate-300 rounded-xl font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">Hủy Bỏ</button>
+                <button type="submit" className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer">
+                  <Save className="w-4 h-4" />
+                  <span>{taxWithholdingPeriodModal.id ? 'Cập Nhật' : 'Lưu Giai Đoạn'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal Thêm Mới / Chỉnh Sửa Giai Đoạn Đóng BHXH Theo Thời Gian */}
       {isInsurancePeriodModalOpen && (

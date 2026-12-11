@@ -386,19 +386,18 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
     });
   }, [settings.insuranceRatePeriods, selectedYear]);
 
-  // Tỷ lệ chuẩn toàn hệ thống
-  const empTotalRate = Number(((settings.socialInsRateEmployee || 0) + (settings.healthInsRateEmployee || 0) + (settings.unemploymentInsRateEmployee || 0)).toFixed(2));
-  const erTotalRate = Number(((settings.socialInsRateEmployer || 0) + (settings.healthInsRateEmployer || 0) + (settings.unemploymentInsRateEmployer || 0) + (settings.tradeUnionRateEmployer || 0)).toFixed(2));
-  const overallTotalRate = Number((empTotalRate + erTotalRate).toFixed(2));
+  // Tỷ lệ bảo hiểm có hiệu lực tại tháng/năm đang chọn
+  const currentMonthRates = getInsuranceRatesForMonth(settings, selectedYear, selectedMonth);
+  const empTotalRate = currentMonthRates.totalEmpRate;
+  const erTotalRate = currentMonthRates.totalErRate;
+  const overallTotalRate = currentMonthRates.totalRate;
+  const currentErRate = currentMonthRates.totalErRate;
 
   // Tính tổng số liệu theo tháng & năm đang chọn
   let totalFundEmployee = 0;
   let totalFundEmployer = 0;
   let totalInsuranceSalarySum = 0;
   let participatingCount = 0;
-
-  const currentMonthRates = getInsuranceRatesForMonth(settings, selectedYear, selectedMonth);
-  const currentErRate = currentMonthRates.totalErRate;
 
   employees.forEach(emp => {
     const ins = insurances.find(i => i.employeeId === emp.id);
@@ -430,9 +429,9 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
       isParticipating: ins.isParticipating,
       insuranceSalary: ins.insuranceSalary,
       startDate: ins.startDate || '',
-      customSocialRate: ins.customSocialRate ?? settings.socialInsRateEmployee,
-      customHealthRate: ins.customHealthRate ?? settings.healthInsRateEmployee,
-      customUnempRate: ins.customUnempRate ?? settings.unemploymentInsRateEmployee,
+      customSocialRate: ins.customSocialRate ?? currentMonthRates.socialInsRateEmployee,
+      customHealthRate: ins.customHealthRate ?? currentMonthRates.healthInsRateEmployee,
+      customUnempRate: ins.customUnempRate ?? currentMonthRates.unemploymentInsRateEmployee,
       useCustomRates: hasCustom,
       note: ins.note || ''
     });
@@ -808,7 +807,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
               <div className="text-xl font-black font-mono text-red-600 mt-1">
                 {formatVND(totalFundEmployee)}
               </div>
-              <span className="text-slate-500 mt-0.5 block">BHXH {settings.socialInsRateEmployee}% • BHYT {settings.healthInsRateEmployee}% • BHTN {settings.unemploymentInsRateEmployee}%</span>
+              <span className="text-slate-500 mt-0.5 block">BHXH {currentMonthRates.socialInsRateEmployee}% • BHYT {currentMonthRates.healthInsRateEmployee}% • BHTN {currentMonthRates.unemploymentInsRateEmployee}%</span>
             </div>
 
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
@@ -819,7 +818,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
               <div className="text-xl font-black font-mono text-blue-600 mt-1">
                 {formatVND(totalFundEmployer)}
               </div>
-              <span className="text-slate-500 mt-0.5 block">BHXH {settings.socialInsRateEmployer}% • BHYT {settings.healthInsRateEmployer}% • BHTN {settings.unemploymentInsRateEmployer}% • KPCĐ {settings.tradeUnionRateEmployer}%</span>
+              <span className="text-slate-500 mt-0.5 block">BHXH {currentMonthRates.socialInsRateEmployer}% • BHYT {currentMonthRates.healthInsRateEmployer}% • BHTN {currentMonthRates.unemploymentInsRateEmployer}% • KPCĐ {currentMonthRates.tradeUnionRateEmployer}%</span>
             </div>
           </div>
 
@@ -828,12 +827,15 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             <div className="flex items-start gap-3">
               <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <div className="font-bold">Chính sách & Tỷ lệ trích nộp bảo hiểm hiện đang áp dụng:</div>
+                <div className="font-bold">
+                  Chính sách & Tỷ lệ trích nộp bảo hiểm đang áp dụng (Tháng {selectedMonth}/{selectedYear}
+                  {currentMonthRates.periodName ? ` — ${currentMonthRates.periodName}` : ''}):
+                </div>
                 <p className="text-slate-700">
-                  • <strong>Người lao động trích {empTotalRate}%:</strong> BHXH ({settings.socialInsRateEmployee}%) + BHYT ({settings.healthInsRateEmployee}%) + BHTN ({settings.unemploymentInsRateEmployee}%). Số tiền trích trừ trực tiếp vào thu nhập trước thuế.
+                  • <strong>Người lao động trích {empTotalRate}%:</strong> BHXH ({currentMonthRates.socialInsRateEmployee}%) + BHYT ({currentMonthRates.healthInsRateEmployee}%) + BHTN ({currentMonthRates.unemploymentInsRateEmployee}%). Số tiền trích trừ trực tiếp vào thu nhập trước thuế.
                 </p>
                 <p className="text-slate-700">
-                  • <strong>Doanh nghiệp đóng {erTotalRate}%:</strong> BHXH ({settings.socialInsRateEmployer}%) + BHYT ({settings.healthInsRateEmployer}%) + BHTN ({settings.unemploymentInsRateEmployer}%) + Kinh phí Công đoàn ({settings.tradeUnionRateEmployer}%).
+                  • <strong>Doanh nghiệp đóng {erTotalRate}%:</strong> BHXH ({currentMonthRates.socialInsRateEmployer}%) + BHYT ({currentMonthRates.healthInsRateEmployer}%) + BHTN ({currentMonthRates.unemploymentInsRateEmployer}%) + Kinh phí Công đoàn ({currentMonthRates.tradeUnionRateEmployer}%).
                 </p>
               </div>
             </div>

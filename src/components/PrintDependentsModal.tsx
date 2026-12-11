@@ -1,7 +1,7 @@
 import React from 'react';
 import { Printer, X, HeartHandshake, Download } from 'lucide-react';
 import { Dependent, Employee, SystemSettings } from '../types';
-import { formatVND } from '../utils/payrollCalculator';
+import { formatVND, getFamilyDeductionsForMonth } from '../utils/payrollCalculator';
 import * as XLSX from 'xlsx';
 
 interface PrintDependentsModalProps {
@@ -39,7 +39,8 @@ export const PrintDependentsModal: React.FC<PrintDependentsModalProps> = ({
     window.print();
   };
 
-  const totalDeduction = dependents.reduce((sum, d) => sum + (d.deductionAmount || 4400000), 0);
+  const activeDepDeduction = getFamilyDeductionsForMonth(settings, settings.currentYear, settings.currentMonth).dependentDeduction || 6200000;
+  const totalDeduction = dependents.reduce((sum, d) => sum + (d.deductionAmount || activeDepDeduction), 0);
 
   const handleExportExcel = () => {
     const excelRows = [
@@ -48,7 +49,7 @@ export const PrintDependentsModal: React.FC<PrintDependentsModalProps> = ({
       [`Mã số thuế: ${settings.taxCode} | Điện thoại: ${settings.phoneNumber}`],
       [],
       ['BẢNG TỔNG HỢP ĐĂNG KÝ NGƯỜI PHỤ THUỘC GIẢM TRỪ GIA CẢNH'],
-      [`Tổng số: ${dependents.length} người phụ thuộc • Mức giảm trừ chuẩn: ${formatVND(settings.dependentDeduction || 4400000)}/tháng`],
+      [`Tổng số: ${dependents.length} người phụ thuộc • Mức giảm trừ chuẩn: ${formatVND(activeDepDeduction)}/tháng`],
       [],
       [
         'STT',
@@ -81,7 +82,7 @@ export const PrintDependentsModal: React.FC<PrintDependentsModalProps> = ({
           dep.taxCodeOrId || '-',
           dep.startDate || '-',
           dep.endDate || 'Hiện tại',
-          dep.deductionAmount || 4400000,
+          dep.deductionAmount || activeDepDeduction,
           dep.note || ''
         ];
       }),
@@ -238,7 +239,7 @@ export const PrintDependentsModal: React.FC<PrintDependentsModalProps> = ({
                   Hồ sơ giảm trừ gia cảnh thuế TNCN
                 </div>
                 <div className="text-[10px] text-emerald-800 font-bold mt-0.5">
-                  Mức giảm trừ: {formatVND(settings.dependentDeduction || 4400000)} / người / tháng
+                  Mức giảm trừ: {formatVND(activeDepDeduction)} / người / tháng
                 </div>
               </div>
             </div>
@@ -261,7 +262,7 @@ export const PrintDependentsModal: React.FC<PrintDependentsModalProps> = ({
               </div>
               <div>
                 <span className="text-slate-500">Mức giảm trừ chuẩn:</span>{' '}
-                <strong className="text-slate-900 font-mono font-bold">{formatVND(settings.dependentDeduction || 4400000)}/tháng</strong>
+                <strong className="text-slate-900 font-mono font-bold">{formatVND(activeDepDeduction)}/tháng</strong>
               </div>
               <div>
                 <span className="text-slate-500">Tổng mức giảm trừ hàng tháng:</span>{' '}
@@ -325,7 +326,7 @@ export const PrintDependentsModal: React.FC<PrintDependentsModalProps> = ({
                         <td className="border border-slate-400 p-1 font-mono">{dep.startDate || '-'}</td>
                         <td className="border border-slate-400 p-1 font-mono">{dep.endDate || 'Hiện tại'}</td>
                         <td className="border border-slate-400 p-1 text-right font-mono font-semibold text-emerald-800">
-                          {formatVND(dep.deductionAmount || 4400000)}
+                          {formatVND(dep.deductionAmount || activeDepDeduction)}
                         </td>
                         <td className="border border-slate-400 p-1 text-left text-slate-500 text-[9px]">{dep.note || ''}</td>
                       </tr>

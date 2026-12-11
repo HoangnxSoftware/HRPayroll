@@ -5,6 +5,11 @@ import {
   DependentDeductionPeriod,
   InsuranceRecord,
   InsuranceRatePeriod,
+  OvertimeRatePeriod,
+  FamilyDeductionPeriod,
+  TaxBracketPeriod,
+  TaxWithholdingPeriod,
+  TaxExemptionPeriod,
   MealRegistration,
   SpecialAllowance,
   TimekeepingRecord,
@@ -60,6 +65,23 @@ export const getAvailableYears = (
  * Lấy tỷ lệ trích đóng BHXH có hiệu lực cho một tháng cụ thể (theo giai đoạn thiết lập trong cài đặt hệ thống)
  * Nếu quy định pháp luật thay đổi theo từng thời kỳ, hệ thống sẽ tự động áp dụng đúng tỷ lệ của giai đoạn đó.
  */
+const findMatchingPeriod = <T extends { fromMonth: string; toMonth?: string }>(
+  periods: T[] | undefined,
+  monthKey: string
+): T | undefined => {
+  if (!periods || periods.length === 0) return undefined;
+  const sorted = [...periods].sort((a, b) =>
+    normalizeToMonthKey(b.fromMonth).localeCompare(normalizeToMonthKey(a.fromMonth))
+  );
+  return sorted.find(p => {
+    const fromM = p.fromMonth ? normalizeToMonthKey(p.fromMonth) : '';
+    const toM = p.toMonth ? normalizeToMonthKey(p.toMonth) : '';
+    const fromOk = !fromM || monthKey >= fromM;
+    const toOk = !toM || monthKey <= toM;
+    return fromOk && toOk;
+  });
+};
+
 export const getInsuranceRatesForMonth = (
   settings: SystemSettings,
   year?: number,
@@ -69,42 +91,33 @@ export const getInsuranceRatesForMonth = (
   const m = month ?? settings.currentMonth;
   const monthKey = `${y}-${String(m).padStart(2, '0')}`;
 
-  if (settings.insuranceRatePeriods && settings.insuranceRatePeriods.length > 0) {
-    // Sắp xếp các giai đoạn theo fromMonth mới nhất trước
-    const sorted = [...settings.insuranceRatePeriods].sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
-    const matched = sorted.find(p => {
-      const fromOk = !p.fromMonth || monthKey >= p.fromMonth;
-      const toOk = !p.toMonth || monthKey <= p.toMonth;
-      return fromOk && toOk;
-    });
+  const matched = findMatchingPeriod(settings.insuranceRatePeriods, monthKey);
+  if (matched) {
+    const empSoc = matched.socialInsRateEmployee ?? 8.0;
+    const empHea = matched.healthInsRateEmployee ?? 1.5;
+    const empUne = matched.unemploymentInsRateEmployee ?? 1.0;
+    const totalEmp = Number((empSoc + empHea + empUne).toFixed(2));
 
-    if (matched) {
-      const empSoc = matched.socialInsRateEmployee ?? 8.0;
-      const empHea = matched.healthInsRateEmployee ?? 1.5;
-      const empUne = matched.unemploymentInsRateEmployee ?? 1.0;
-      const totalEmp = Number((empSoc + empHea + empUne).toFixed(2));
+    const erSoc = matched.socialInsRateEmployer ?? 17.5;
+    const erHea = matched.healthInsRateEmployer ?? 3.0;
+    const erUne = matched.unemploymentInsRateEmployer ?? 1.0;
+    const erUnion = matched.tradeUnionRateEmployer ?? 2.0;
+    const totalEr = Number((erSoc + erHea + erUne + erUnion).toFixed(2));
 
-      const erSoc = matched.socialInsRateEmployer ?? 17.5;
-      const erHea = matched.healthInsRateEmployer ?? 3.0;
-      const erUne = matched.unemploymentInsRateEmployer ?? 1.0;
-      const erUnion = matched.tradeUnionRateEmployer ?? 2.0;
-      const totalEr = Number((erSoc + erHea + erUne + erUnion).toFixed(2));
-
-      return {
-        socialInsRateEmployee: empSoc,
-        healthInsRateEmployee: empHea,
-        unemploymentInsRateEmployee: empUne,
-        totalEmpRate: totalEmp,
-        socialInsRateEmployer: erSoc,
-        healthInsRateEmployer: erHea,
-        unemploymentInsRateEmployer: erUne,
-        tradeUnionRateEmployer: erUnion,
-        totalErRate: totalEr,
-        totalRate: Number((totalEmp + totalEr).toFixed(2)),
-        periodName: matched.name || `Giai đoạn ${matched.fromMonth}${matched.toMonth ? ` đến ${matched.toMonth}` : ' đến nay'}`,
-        note: matched.note
-      };
-    }
+    return {
+      socialInsRateEmployee: empSoc,
+      healthInsRateEmployee: empHea,
+      unemploymentInsRateEmployee: empUne,
+      totalEmpRate: totalEmp,
+      socialInsRateEmployer: erSoc,
+      healthInsRateEmployer: erHea,
+      unemploymentInsRateEmployer: erUne,
+      tradeUnionRateEmployer: erUnion,
+      totalErRate: totalEr,
+      totalRate: Number((totalEmp + totalEr).toFixed(2)),
+      periodName: matched.name || `Giai đoạn ${matched.fromMonth}${matched.toMonth ? ` đến ${matched.toMonth}` : ' đến nay'}`,
+      note: matched.note
+    };
   }
 
   // Fallback về thiết lập chuẩn ở cấp độ cao nhất của Settings
@@ -131,6 +144,160 @@ export const getInsuranceRatesForMonth = (
     totalErRate: totalEr,
     totalRate: Number((totalEmp + totalEr).toFixed(2)),
     periodName: 'Chuẩn quy định hệ thống',
+    note: ''
+  };
+};
+
+export interface EffectiveOvertimeRates {
+  otWeekdayRate: number;
+  otWeekendRate: number;
+  otHolidayRate: number;
+  otNightBonusRate: number;
+  periodName?: string;
+  note?: string;
+}
+
+export const getOvertimeRatesForMonth = (
+  settings: SystemSettings,
+  year?: number,
+  month?: number
+): EffectiveOvertimeRates => {
+  const y = year ?? settings?.currentYear ?? 2026;
+  const m = month ?? settings?.currentMonth ?? 9;
+  const monthKey = `${y}-${String(m).padStart(2, '0')}`;
+  const matched = findMatchingPeriod(settings?.otRatePeriods, monthKey);
+  if (matched) {
+    return {
+      otWeekdayRate: matched.otWeekdayRate ?? 1.5,
+      otWeekendRate: matched.otWeekendRate ?? 2.0,
+      otHolidayRate: matched.otHolidayRate ?? 3.0,
+      otNightBonusRate: matched.otNightBonusRate ?? 0.3,
+      periodName: matched.name || `Giai đoạn ${matched.fromMonth}${matched.toMonth ? ` đến ${matched.toMonth}` : ' đến nay'}`,
+      note: matched.note
+    };
+  }
+  return {
+    otWeekdayRate: settings?.otWeekdayRate ?? 1.5,
+    otWeekendRate: settings?.otWeekendRate ?? 2.0,
+    otHolidayRate: settings?.otHolidayRate ?? 3.0,
+    otNightBonusRate: settings?.otNightBonusRate ?? 0.3,
+    periodName: 'Mặc định hệ thống',
+    note: ''
+  };
+};
+
+export interface EffectiveFamilyDeductions {
+  personalDeduction: number;
+  dependentDeduction: number;
+  monthlyMealFlatRate: number;
+  periodName?: string;
+  note?: string;
+}
+
+export const getFamilyDeductionsForMonth = (
+  settings: SystemSettings,
+  year?: number,
+  month?: number
+): EffectiveFamilyDeductions => {
+  const y = year ?? settings?.currentYear ?? 2026;
+  const m = month ?? settings?.currentMonth ?? 9;
+  const monthKey = `${y}-${String(m).padStart(2, '0')}`;
+  const matched = findMatchingPeriod(settings?.familyDeductionPeriods, monthKey);
+  if (matched) {
+    return {
+      personalDeduction: matched.personalDeduction ?? settings?.personalDeduction ?? 15500000,
+      dependentDeduction: matched.dependentDeduction ?? settings?.dependentDeduction ?? 6200000,
+      monthlyMealFlatRate: matched.monthlyMealFlatRate ?? settings?.monthlyMealFlatRate ?? 1200000,
+      periodName: matched.name || `Giai đoạn ${matched.fromMonth}${matched.toMonth ? ` đến ${matched.toMonth}` : ' đến nay'}`,
+      note: matched.note
+    };
+  }
+  return {
+    personalDeduction: settings?.personalDeduction ?? 15500000,
+    dependentDeduction: settings?.dependentDeduction ?? 6200000,
+    monthlyMealFlatRate: settings?.monthlyMealFlatRate ?? 1200000,
+    periodName: 'Mặc định hệ thống',
+    note: ''
+  };
+};
+
+export const getTaxBracketsForMonth = (
+  settings: SystemSettings,
+  year?: number,
+  month?: number
+): { brackets: TaxBracket[]; periodName?: string; note?: string } => {
+  const y = year ?? settings?.currentYear ?? 2026;
+  const m = month ?? settings?.currentMonth ?? 9;
+  const monthKey = `${y}-${String(m).padStart(2, '0')}`;
+  const matched = findMatchingPeriod(settings?.taxBracketPeriods, monthKey);
+  if (matched && matched.brackets && matched.brackets.length > 0) {
+    return {
+      brackets: matched.brackets,
+      periodName: matched.name || `Giai đoạn ${matched.fromMonth}${matched.toMonth ? ` đến ${matched.toMonth}` : ' đến nay'}`,
+      note: matched.note
+    };
+  }
+  return {
+    brackets: (settings?.taxBrackets && settings.taxBrackets.length > 0) ? settings.taxBrackets : DEFAULT_TAX_BRACKETS,
+    periodName: 'Mặc định hệ thống',
+    note: ''
+  };
+};
+
+export interface EffectiveTaxWithholding {
+  taxWithholdingRateResident: number;
+  taxWithholdingThreshold: number;
+  taxWithholdingRateNonResident: number;
+  periodName?: string;
+  note?: string;
+}
+
+export const getTaxWithholdingForMonth = (
+  settings: SystemSettings,
+  year?: number,
+  month?: number
+): EffectiveTaxWithholding => {
+  const y = year ?? settings?.currentYear ?? 2026;
+  const m = month ?? settings?.currentMonth ?? 9;
+  const monthKey = `${y}-${String(m).padStart(2, '0')}`;
+  const matched = findMatchingPeriod(settings?.taxWithholdingPeriods, monthKey);
+  if (matched) {
+    return {
+      taxWithholdingRateResident: matched.taxWithholdingRateResident ?? 10,
+      taxWithholdingThreshold: matched.taxWithholdingThreshold ?? 5000000,
+      taxWithholdingRateNonResident: matched.taxWithholdingRateNonResident ?? 20,
+      periodName: matched.name || `Giai đoạn ${matched.fromMonth}${matched.toMonth ? ` đến ${matched.toMonth}` : ' đến nay'}`,
+      note: matched.note
+    };
+  }
+  return {
+    taxWithholdingRateResident: settings?.taxWithholdingRateResident ?? 10,
+    taxWithholdingThreshold: settings?.taxWithholdingThreshold ?? 5000000,
+    taxWithholdingRateNonResident: settings?.taxWithholdingRateNonResident ?? 20,
+    periodName: 'Mặc định hệ thống',
+    note: ''
+  };
+};
+
+export const getTaxExemptionRulesForMonth = (
+  settings: SystemSettings,
+  year?: number,
+  month?: number
+): { rules: TaxExemptionRules; periodName?: string; note?: string } => {
+  const y = year ?? settings?.currentYear ?? 2026;
+  const m = month ?? settings?.currentMonth ?? 9;
+  const monthKey = `${y}-${String(m).padStart(2, '0')}`;
+  const matched = findMatchingPeriod(settings?.taxExemptionPeriods, monthKey);
+  if (matched && matched.rules) {
+    return {
+      rules: matched.rules,
+      periodName: matched.name || `Giai đoạn ${matched.fromMonth}${matched.toMonth ? ` đến ${matched.toMonth}` : ' đến nay'}`,
+      note: matched.note
+    };
+  }
+  return {
+    rules: settings?.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES,
+    periodName: 'Mặc định hệ thống',
     note: ''
   };
 };
@@ -411,7 +578,9 @@ export const getEffectiveDependentDeductionForMonth = (
   settings?: SystemSettings
 ): EffectiveDependentDeductionResult => {
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
-  const settingsDefaultAmount = settings?.dependentDeduction || 6200000;
+  const settingsDefaultAmount = settings
+    ? getFamilyDeductionsForMonth(settings, year, month).dependentDeduction
+    : 6200000;
 
   if (dep.deductionHistory && dep.deductionHistory.length > 0) {
     const sortedAsc = [...dep.deductionHistory].sort((a, b) =>
@@ -496,7 +665,7 @@ export const getEffectiveDependentDeductionForMonth = (
     };
   }
 
-  const fallbackAmount = settings?.dependentDeduction || dep.deductionAmount || 6200000;
+  const fallbackAmount = settingsDefaultAmount || dep.deductionAmount || 6200000;
   return {
     isEligible: true,
     amount: fallbackAmount,
@@ -575,9 +744,9 @@ export const calculateStandardDaysFromPolicy = (
     if (isHoliday) {
       if (policy === 'all_weekends' && dayOfWeek !== 0 && dayOfWeek !== 6) {
         holidayOffCount++;
-      } else if (policy === 'all_sundays' && dayOfWeek !== 0) {
+      } else if ((policy === 'all_sundays' || policy === 'sundays_and_half_saturdays') && dayOfWeek !== 0) {
         holidayOffCount++;
-      } else if (policy === 'sundays_and_half_saturdays' || policy === 'half_sundays') {
+      } else if (policy === 'half_sundays') {
         holidayOffCount++;
       }
     }
@@ -1217,12 +1386,16 @@ export const calculateEmployeePayroll = (
   const otHolidayHours = timekeeping?.totalOtHolidayHours || 0;
   const otHoursTotal = otNormalHours + otWeekendHours + otHolidayHours;
 
-  const otRules: TaxExemptionRules = settings?.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES;
+  const effOtRates = getOvertimeRatesForMonth(settings, parsedYear, parsedMonth);
+  const effFamilyDed = getFamilyDeductionsForMonth(settings, parsedYear, parsedMonth);
+  const effTaxBrackets = getTaxBracketsForMonth(settings, parsedYear, parsedMonth).brackets;
+  const effWithholding = getTaxWithholdingForMonth(settings, parsedYear, parsedMonth);
+  const otRules: TaxExemptionRules = getTaxExemptionRulesForMonth(settings, parsedYear, parsedMonth).rules;
 
   const otBaseHourlyRate = appliedHourlyRate;
-  const otWeekdayRate = settings?.otWeekdayRate ?? 1.5;
-  const otWeekendRate = settings?.otWeekendRate ?? 2.0;
-  const otHolidayRate = settings?.otHolidayRate ?? 3.0;
+  const otWeekdayRate = effOtRates.otWeekdayRate;
+  const otWeekendRate = effOtRates.otWeekendRate;
+  const otHolidayRate = effOtRates.otHolidayRate;
 
   const otPayWeekdayTotal = otNormalHours * otBaseHourlyRate * otWeekdayRate;
   const otPayWeekendTotal = otWeekendHours * otBaseHourlyRate * otWeekendRate;
@@ -1403,7 +1576,7 @@ export const calculateEmployeePayroll = (
       const actualMeals = timekeeping?.totalMeals || 0;
       flatAmount = actualMeals * mealRate;
     } else {
-      flatAmount = mealReg?.monthlyFlatAmount ?? mealReg?.monthlyAllowance ?? mealAllowanceFromSpecial?.amount ?? (settings?.monthlyMealFlatRate || 1200000);
+      flatAmount = mealReg?.monthlyFlatAmount ?? mealReg?.monthlyAllowance ?? mealAllowanceFromSpecial?.amount ?? (effFamilyDed.monthlyMealFlatRate || 1200000);
     }
     mealAllowance = flatAmount;
     
@@ -1414,8 +1587,8 @@ export const calculateEmployeePayroll = (
       mealTaxExempt = 0;
       mealTaxable = mealAllowance;
     } else {
-      // Capped: Mức tối đa miễn thuế theo quy định trong cài đặt hệ thống (ưu tiên cài đặt người dùng, mặc định 1.200.000)
-      const maxExempt = otRules.mealExemptMonthlyCap ?? settings?.monthlyMealFlatRate ?? 1200000;
+      // Capped: Mức tối đa miễn thuế theo quy định trong cài đặt hệ thống (ưu tiên giai đoạn đang áp dụng)
+      const maxExempt = otRules.mealExemptMonthlyCap ?? effFamilyDed.monthlyMealFlatRate ?? 1200000;
       mealTaxExempt = Math.min(mealAllowance, maxExempt);
       mealTaxable = Math.max(0, mealAllowance - maxExempt);
     }
@@ -1491,7 +1664,7 @@ export const calculateEmployeePayroll = (
     .filter(item => item.eff.isEligible);
 
   const dependentCount = effectiveDependents.length;
-  const personalDeduction = settings?.personalDeduction || 15500000;
+  const personalDeduction = effFamilyDed.personalDeduction;
   const dependentDeduction = effectiveDependents.reduce((sum, item) => sum + item.eff.amount, 0);
   
   // Thu nhập chịu thuế = Gross - Thu nhập miễn thuế
@@ -1522,17 +1695,17 @@ export const calculateEmployeePayroll = (
   if (taxCalculationMethod === 'progressive') {
     // 1. Theo Biểu Lũy Tiến Từng Phần (Mặc định cho HĐLĐ từ 3 tháng trở lên)
     assessableIncome = Math.max(0, taxableIncome - totalDeductionsForTax);
-    personalIncomeTax = calculatePersonalIncomeTax(assessableIncome, settings?.taxBrackets);
+    personalIncomeTax = calculatePersonalIncomeTax(assessableIncome, effTaxBrackets);
     taxWithholdingRateApplied = 0;
   } else if (taxCalculationMethod === 'withholding_non_resident') {
     // 2. Cá nhân không cư trú: Áp dụng mức thuế suất cố định 20% trên thu nhập từ tiền lương, tiền công
-    const nonResidentRate = settings?.taxWithholdingRateNonResident ?? 20;
+    const nonResidentRate = effWithholding.taxWithholdingRateNonResident;
     taxWithholdingRateApplied = nonResidentRate;
     assessableIncome = taxableIncome;
     personalIncomeTax = Math.round(taxableIncome * (nonResidentRate / 100));
   } else if (taxCalculationMethod === 'withholding_request') {
     // 3. Khấu trừ 10% tại nguồn theo yêu cầu cá nhân (Mức chi trả dưới 5.000.000 đồng/lần)
-    const withholdingRate = settings?.taxWithholdingRateResident ?? 10;
+    const withholdingRate = effWithholding.taxWithholdingRateResident;
     taxWithholdingRateApplied = withholdingRate;
     assessableIncome = taxableIncome;
     personalIncomeTax = Math.round(taxableIncome * (withholdingRate / 100));
@@ -1540,8 +1713,8 @@ export const calculateEmployeePayroll = (
     // 4. withholding_resident: Không ký HĐLĐ hoặc ký dưới 03 tháng
     // - Mức chi trả từ 5.000.000 đồng/lần trở lên: Khấu trừ theo tỷ lệ 10% trước khi trả thu nhập
     // - Dưới 5.000.000 đồng/lần: Chỉ khấu trừ 10% khi cá nhân có yêu cầu (đã có tùy chọn riêng ở trên)
-    const withholdingRate = settings?.taxWithholdingRateResident ?? 10;
-    const threshold = settings?.taxWithholdingThreshold ?? 5000000;
+    const withholdingRate = effWithholding.taxWithholdingRateResident;
+    const threshold = effWithholding.taxWithholdingThreshold;
     taxWithholdingRateApplied = withholdingRate;
     assessableIncome = taxableIncome;
 
@@ -2067,7 +2240,8 @@ export const calculateCombinedAnnualTaxReport = (
     const totalAssessableIncomeYear = Math.max(0, totalTaxableIncomeYear - totalDeductionsYear);
 
     // Thuế TNCN tính theo Tổng thu nhập chịu thuế cả năm (quyết toán năm theo biểu lũy tiến quy năm)
-    const annualPayableTax = calculateAnnualPersonalIncomeTax(totalAssessableIncomeYear, settings.taxBrackets);
+    const annualBrackets = getTaxBracketsForMonth(settings, year, 12).brackets;
+    const annualPayableTax = calculateAnnualPersonalIncomeTax(totalAssessableIncomeYear, annualBrackets);
 
     // Chênh lệch giữa tổng số bị khấu trừ và thuế TNCN phải nộp theo năm
     // Chênh lệch = Tổng thuế TNCN đã khấu trừ cả năm - Thuế TNCN phải nộp theo năm

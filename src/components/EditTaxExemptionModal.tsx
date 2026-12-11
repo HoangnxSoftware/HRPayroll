@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   ShieldCheck, 
@@ -11,35 +11,102 @@ import {
   Car, 
   FileText, 
   Info,
-  AlertCircle
+  AlertCircle,
+  Calendar
 } from 'lucide-react';
 import { TaxExemptionRules, SystemSettings } from '../types';
 import { DEFAULT_TAX_EXEMPTION_RULES, formatVND } from '../utils/payrollCalculator';
+
+export interface TaxExemptionPeriodEditPayload {
+  id: string | null;
+  fromMonth: string;
+  toMonth: string;
+  isOngoing: boolean;
+  name: string;
+  note: string;
+  rules: TaxExemptionRules;
+}
 
 interface EditTaxExemptionModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: SystemSettings;
   onSave: (rules: TaxExemptionRules) => void;
+  periodConfig?: TaxExemptionPeriodEditPayload | null;
+  onSavePeriod?: (period: Omit<TaxExemptionPeriodEditPayload, 'isOngoing'>) => void;
 }
 
 export const EditTaxExemptionModal: React.FC<EditTaxExemptionModalProps> = ({
   isOpen,
   onClose,
   settings,
-  onSave
+  onSave,
+  periodConfig,
+  onSavePeriod
 }) => {
-  const [rules, setRules] = useState<TaxExemptionRules>(() => {
-    return settings.taxExemptionRules 
-      ? JSON.parse(JSON.stringify(settings.taxExemptionRules))
-      : JSON.parse(JSON.stringify(DEFAULT_TAX_EXEMPTION_RULES));
+  const getInitialRules = (): TaxExemptionRules => {
+    const source = periodConfig?.rules || settings.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES;
+    return JSON.parse(JSON.stringify(source));
+  };
+
+  const [rules, setRules] = useState<TaxExemptionRules>(getInitialRules);
+  const [periodMeta, setPeriodMeta] = useState<{
+    id: string | null;
+    fromMonth: string;
+    toMonth: string;
+    isOngoing: boolean;
+    name: string;
+    note: string;
+  }>({
+    id: periodConfig?.id ?? null,
+    fromMonth: periodConfig?.fromMonth || `${settings.currentYear || 2026}-01`,
+    toMonth: periodConfig?.toMonth || '',
+    isOngoing: periodConfig ? periodConfig.isOngoing : true,
+    name: periodConfig?.name || '',
+    note: periodConfig?.note || ''
   });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setRules(getInitialRules());
+    if (periodConfig) {
+      setPeriodMeta({
+        id: periodConfig.id ?? null,
+        fromMonth: periodConfig.fromMonth || `${settings.currentYear || 2026}-01`,
+        toMonth: periodConfig.toMonth || '',
+        isOngoing: periodConfig.isOngoing,
+        name: periodConfig.name || '',
+        note: periodConfig.note || ''
+      });
+    }
+  }, [isOpen, periodConfig, settings.taxExemptionRules, settings.currentYear]);
 
   const handleReset = () => {
     setRules(JSON.parse(JSON.stringify(DEFAULT_TAX_EXEMPTION_RULES)));
   };
 
   const handleSave = () => {
+    if (periodConfig && onSavePeriod) {
+      if (!periodMeta.fromMonth) {
+        alert('Vui lòng chọn tháng bắt đầu áp dụng');
+        return;
+      }
+      const toMonthVal = periodMeta.isOngoing ? '' : periodMeta.toMonth;
+      if (toMonthVal && toMonthVal < periodMeta.fromMonth) {
+        alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+        return;
+      }
+      onSavePeriod({
+        id: periodMeta.id,
+        fromMonth: periodMeta.fromMonth,
+        toMonth: toMonthVal,
+        name: periodMeta.name.trim() || `Miễn thuế áp dụng từ ${periodMeta.fromMonth}`,
+        note: periodMeta.note.trim(),
+        rules
+      });
+      onClose();
+      return;
+    }
     onSave(rules);
     onClose();
   };
@@ -73,6 +140,64 @@ export const EditTaxExemptionModal: React.FC<EditTaxExemptionModalProps> = ({
 
         {/* Form Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6 text-xs text-slate-700">
+          {periodConfig && (
+            <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-3 text-xs">
+              <div className="font-bold text-emerald-950 flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-emerald-600" />
+                <span>Thời Gian Áp Dụng Quy Định Miễn Thuế TNCN Theo Từng Thời Điểm</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tên Giai Đoạn / Căn Cứ *</label>
+                  <input
+                    type="text"
+                    value={periodMeta.name}
+                    onChange={e => setPeriodMeta(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder="Ví dụ: Quy định miễn thuế 2026..."
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Từ Tháng (Bắt đầu) *</label>
+                  <input
+                    type="month"
+                    value={periodMeta.fromMonth}
+                    onChange={e => setPeriodMeta(prev => ({ ...prev, fromMonth: e.target.value }))}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Đến Tháng (Kết thúc)</label>
+                  <input
+                    type="month"
+                    disabled={periodMeta.isOngoing}
+                    value={periodMeta.toMonth}
+                    onChange={e => setPeriodMeta(prev => ({ ...prev, toMonth: e.target.value }))}
+                    className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs ${periodMeta.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
+                  />
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={periodMeta.isOngoing}
+                      onChange={e => setPeriodMeta(prev => ({ ...prev, isOngoing: e.target.checked }))}
+                      className="rounded text-emerald-600"
+                    />
+                    <span className="font-semibold text-emerald-900">Đang áp dụng đến nay</span>
+                  </label>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ghi Chú</label>
+                <input
+                  type="text"
+                  value={periodMeta.note}
+                  onChange={e => setPeriodMeta(prev => ({ ...prev, note: e.target.value }))}
+                  placeholder="Văn bản hướng dẫn / Quy chế nội bộ..."
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                />
+              </div>
+            </div>
+          )}
           
           <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-xl flex items-start gap-2.5 text-blue-900">
             <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />

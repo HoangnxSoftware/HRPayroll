@@ -133,19 +133,20 @@ export const initialSettings: SystemSettings = {
     '2026-11': 24,
     '2026-12': 26
   },
-  monthlyPolicyConfigs: {
-    '2026-09': 'sundays_and_half_saturdays'
-  },
+  monthlyPolicyConfigs: {},
   
   otWeekdayRate: 1.5, // 150%
 
   otWeekendRate: 2.0, // 200%
   otHolidayRate: 3.0, // 300%
   otNightBonusRate: 0.3, // 30%
+  otRatePeriods: [],
   
   personalDeduction: 15500000, // 15,500,000 VND (Mức giảm trừ bản thân quy định mới)
   dependentDeduction: 6200000, // 6,200,000 VND (Mức giảm trừ người phụ thuộc quy định mới)
+  familyDeductionPeriods: [],
   taxBrackets: DEFAULT_TAX_BRACKETS, // Biểu thuế TNCN 5 bậc theo quy định hiện hành
+  taxBracketPeriods: [],
 
   // Chế độ mặc định Tự động lưu cấu hình khi thay đổi là đang bật
   autoSaveSettings: true,
@@ -154,10 +155,12 @@ export const initialSettings: SystemSettings = {
   taxWithholdingRateResident: 10, // 10% trước khi trả thu nhập nếu không ký HĐ hoặc HĐ dưới 3 tháng
   taxWithholdingThreshold: 5000000, // Ngưỡng chi trả từ 5,000,000 đ/lần trở lên; dưới 5tr chỉ khấu trừ khi có yêu cầu
   taxWithholdingRateNonResident: 20, // 20% trên thu nhập đối với cá nhân không cư trú
+  taxWithholdingPeriods: [],
   defaultTaxMethod: 'progressive', // Mặc định: Theo biểu lũy tiến
   monthlyEmployeeTaxMethods: {}, // Lưu lựa chọn phương thức tính thuế theo tháng của từng NV
 
   taxExemptionRules: DEFAULT_TAX_EXEMPTION_RULES, // Quy định miễn thuế TNCN (OT trần 40h/tháng & 200h/năm, ăn ca 1.200.000 đ)
+  taxExemptionPeriods: [],
   
   socialInsRateEmployee: 8.0,
   healthInsRateEmployee: 1.5,

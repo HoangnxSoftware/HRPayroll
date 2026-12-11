@@ -82,6 +82,13 @@ export interface SystemSettings {
   
   // Danh sách các giai đoạn áp dụng tỷ lệ đóng BHXH theo thời gian (Từ tháng... đến tháng...)
   insuranceRatePeriods?: InsuranceRatePeriod[];
+
+  // Danh sách giai đoạn áp dụng cho 5 nhóm chính sách tính lương & thuế TNCN (Từ tháng... đến tháng...)
+  otRatePeriods?: OvertimeRatePeriod[];
+  familyDeductionPeriods?: FamilyDeductionPeriod[];
+  taxBracketPeriods?: TaxBracketPeriod[];
+  taxWithholdingPeriods?: TaxWithholdingPeriod[];
+  taxExemptionPeriods?: TaxExemptionPeriod[];
   
   // Định mức tiền ăn ca/ăn trưa
   standardMealPerDay: number; // ví dụ 35,000 VND / ngày hoặc bữa
@@ -121,6 +128,58 @@ export interface SystemSettings {
 
   // Cho phép tự động lưu toàn bộ cấu hình khi có thay đổi
   autoSaveSettings?: boolean;
+}
+
+export interface OvertimeRatePeriod {
+  id: string;
+  fromMonth: string; // YYYY-MM
+  toMonth?: string; // YYYY-MM hoặc để trống nếu đang áp dụng
+  name?: string;
+  otWeekdayRate: number; // VD: 1.5 (150%)
+  otWeekendRate: number; // VD: 2.0 (200%)
+  otHolidayRate: number; // VD: 3.0 (300%)
+  otNightBonusRate: number; // VD: 0.3 (30%)
+  note?: string;
+}
+
+export interface FamilyDeductionPeriod {
+  id: string;
+  fromMonth: string; // YYYY-MM
+  toMonth?: string; // YYYY-MM hoặc để trống nếu đang áp dụng
+  name?: string;
+  personalDeduction: number; // VNĐ/tháng
+  dependentDeduction: number; // VNĐ/tháng/người
+  monthlyMealFlatRate?: number; // Định mức ăn ca miễn thuế nếu thiết lập kèm theo
+  note?: string;
+}
+
+export interface TaxBracketPeriod {
+  id: string;
+  fromMonth: string; // YYYY-MM
+  toMonth?: string; // YYYY-MM hoặc để trống nếu đang áp dụng
+  name?: string;
+  brackets: TaxBracket[];
+  note?: string;
+}
+
+export interface TaxWithholdingPeriod {
+  id: string;
+  fromMonth: string; // YYYY-MM
+  toMonth?: string; // YYYY-MM hoặc để trống nếu đang áp dụng
+  name?: string;
+  taxWithholdingRateResident: number; // Mặc định 10%
+  taxWithholdingThreshold: number; // Mặc định 5,000,000 đ
+  taxWithholdingRateNonResident: number; // Mặc định 20%
+  note?: string;
+}
+
+export interface TaxExemptionPeriod {
+  id: string;
+  fromMonth: string; // YYYY-MM
+  toMonth?: string; // YYYY-MM hoặc để trống nếu đang áp dụng
+  name?: string;
+  rules: TaxExemptionRules;
+  note?: string;
 }
 
 export interface DocumentTemplatesConfig {

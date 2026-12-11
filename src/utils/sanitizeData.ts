@@ -54,9 +54,31 @@ export function sanitizeSettings(incoming?: Partial<SystemSettings> | null): Sys
     base.allowanceCatalog = INITIAL_SETTINGS.allowanceCatalog || [];
   }
 
-  // Đảm bảo monthlyStandardConfigs là object hợp lệ
+  // Đảm bảo monthlyStandardConfigs & monthlyPolicyConfigs là object hợp lệ
   if (!base.monthlyStandardConfigs || typeof base.monthlyStandardConfigs !== 'object') {
     base.monthlyStandardConfigs = INITIAL_SETTINGS.monthlyStandardConfigs;
+  }
+  if (!base.monthlyPolicyConfigs || typeof base.monthlyPolicyConfigs !== 'object') {
+    base.monthlyPolicyConfigs = INITIAL_SETTINGS.monthlyPolicyConfigs || {};
+  }
+
+  if (!Array.isArray(base.insuranceRatePeriods)) {
+    base.insuranceRatePeriods = INITIAL_SETTINGS.insuranceRatePeriods || [];
+  }
+  if (!Array.isArray(base.otRatePeriods)) {
+    base.otRatePeriods = [];
+  }
+  if (!Array.isArray(base.familyDeductionPeriods)) {
+    base.familyDeductionPeriods = [];
+  }
+  if (!Array.isArray(base.taxBracketPeriods)) {
+    base.taxBracketPeriods = [];
+  }
+  if (!Array.isArray(base.taxWithholdingPeriods)) {
+    base.taxWithholdingPeriods = [];
+  }
+  if (!Array.isArray(base.taxExemptionPeriods)) {
+    base.taxExemptionPeriods = [];
   }
 
   // Đảm bảo taxExemptionRules là object hợp lệ

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Receipt, 
   Download, 
@@ -48,7 +48,11 @@ import {
   calculateCombinedAnnualTaxReport,
   calculateEmployeePayroll,
   CombinedAnnualTaxRecord,
-  getAvailableYears
+  getAvailableYears,
+  getTaxBracketsForMonth,
+  getTaxExemptionRulesForMonth,
+  getTaxWithholdingForMonth,
+  getFamilyDeductionsForMonth
 } from '../utils/payrollCalculator';
 import { exportTaxReportToExcel, exportAnnualTaxReportToExcel } from '../utils/excelHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
@@ -129,21 +133,49 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
     note: string;
   } | null>(null);
 
+  // Effective period-resolved tax settings for current month
+  const effBrackets = useMemo(
+    () => getTaxBracketsForMonth(settings, settings.currentYear, settings.currentMonth).brackets,
+    [settings]
+  );
+  const effExRules = useMemo(
+    () => getTaxExemptionRulesForMonth(settings, settings.currentYear, settings.currentMonth).rules,
+    [settings]
+  );
+  const effWithholding = useMemo(
+    () => getTaxWithholdingForMonth(settings, settings.currentYear, settings.currentMonth),
+    [settings]
+  );
+  const effFamilyDed = useMemo(
+    () => getFamilyDeductionsForMonth(settings, settings.currentYear, settings.currentMonth),
+    [settings]
+  );
+  const breakdownExRules = useMemo(
+    () => getTaxExemptionRulesForMonth(settings, breakdownSelectedYear, breakdownSelectedMonth).rules,
+    [settings, breakdownSelectedYear, breakdownSelectedMonth]
+  );
+  const breakdownFamilyDed = useMemo(
+    () => getFamilyDeductionsForMonth(settings, breakdownSelectedYear, breakdownSelectedMonth),
+    [settings, breakdownSelectedYear, breakdownSelectedMonth]
+  );
+
   // Inline withholding config state for quick edit in tab 4
-  const [withholdingFormRate, setWithholdingFormRate] = useState<number>(settings.taxWithholdingRateResident ?? 10);
-  const [withholdingFormThreshold, setWithholdingFormThreshold] = useState<number>(settings.taxWithholdingThreshold ?? 5000000);
-  const [withholdingFormNonResidentRate, setWithholdingFormNonResidentRate] = useState<number>(settings.taxWithholdingRateNonResident ?? 20);
+  const [withholdingFormRate, setWithholdingFormRate] = useState<number>(effWithholding.taxWithholdingRateResident ?? 10);
+  const [withholdingFormThreshold, setWithholdingFormThreshold] = useState<number>(effWithholding.taxWithholdingThreshold ?? 5000000);
+  const [withholdingFormNonResidentRate, setWithholdingFormNonResidentRate] = useState<number>(effWithholding.taxWithholdingRateNonResident ?? 20);
   const [saveWithholdingSuccess, setSaveWithholdingSuccess] = useState(false);
+
+  useEffect(() => {
+    setWithholdingFormRate(effWithholding.taxWithholdingRateResident ?? 10);
+    setWithholdingFormThreshold(effWithholding.taxWithholdingThreshold ?? 5000000);
+    setWithholdingFormNonResidentRate(effWithholding.taxWithholdingRateNonResident ?? 20);
+  }, [effWithholding]);
 
   const empMap = useMemo(() => new Map(employees.map(e => [e.id, e])), [employees]);
   const depMap = useMemo(() => new Map(settings.departments.map(d => [d.id, d.name])), [settings.departments]);
 
   // Current active tax brackets
-  const activeBrackets: TaxBracket[] = useMemo(() => {
-    return (settings.taxBrackets && settings.taxBrackets.length > 0)
-      ? settings.taxBrackets
-      : DEFAULT_TAX_BRACKETS;
-  }, [settings.taxBrackets]);
+  const activeBrackets: TaxBracket[] = effBrackets;
 
   // Month key for current system month
   const currentMonthKey = `${settings.currentYear}-${String(settings.currentMonth).padStart(2, '0')}`;
@@ -271,7 +303,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
   const totalTaxable = useMemo(() => payrolls.reduce((s, p) => s + p.taxableIncome, 0), [payrolls]);
 
   const totalOtTaxExempt = useMemo(() => payrolls.reduce((s, p) => s + p.otPayTaxExempt, 0), [payrolls]);
-  const mealCap = settings.taxExemptionRules?.mealExemptMonthlyCap ?? settings.monthlyMealFlatRate ?? 1200000;
+  const mealCap = effExRules.mealExemptMonthlyCap ?? effFamilyDed.monthlyMealFlatRate ?? 1200000;
   const totalMealExempt = useMemo(() => payrolls.reduce((s, p) => s + (p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap)), 0), [payrolls, mealCap]);
   const totalExemptAllowances = useMemo(() => payrolls.reduce((s, p) => s + p.taxExemptAllowances, 0), [payrolls]);
   const totalTaxExempt = useMemo(() => totalOtTaxExempt + totalMealExempt + totalExemptAllowances, [totalOtTaxExempt, totalMealExempt, totalExemptAllowances]);
@@ -992,7 +1024,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {filteredPayrolls.map((p, idx) => {
                   const emp = empMap.get(p.employeeId);
-                  const mealCap = settings.taxExemptionRules?.mealExemptMonthlyCap ?? settings.monthlyMealFlatRate ?? 1200000;
+                  const mealCap = effExRules.mealExemptMonthlyCap ?? effFamilyDed.monthlyMealFlatRate ?? 1200000;
                   const mealExempt = p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap);
                   const exempt = p.otPayTaxExempt + p.taxExemptAllowances + mealExempt;
                   const breakdown = calculateTaxBreakdown(p.assessableIncome, activeBrackets);
@@ -1527,7 +1559,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
               <tbody className="divide-y divide-slate-100 font-mono">
                 {breakdownPayrolls.map((p, idx) => {
                   const emp = empMap.get(p.employeeId);
-                  const mealCap = settings.taxExemptionRules?.mealExemptMonthlyCap ?? settings.monthlyMealFlatRate ?? 1200000;
+                  const mealCap = breakdownExRules.mealExemptMonthlyCap ?? breakdownFamilyDed.monthlyMealFlatRate ?? 1200000;
                   const mealExempt = p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap);
                   const mealTaxable = p.mealTaxable !== undefined ? p.mealTaxable : Math.max(0, (p.mealAllowance || 0) - mealCap);
                   const totalExempt = p.otPayTaxExempt + mealExempt + p.taxExemptAllowances;
@@ -1604,7 +1636,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
                 </div>
               </div>
               <span className="px-3 py-1 bg-amber-100 text-amber-900 rounded-full font-bold text-xs border border-amber-300">
-                Tỷ lệ mặc định: {settings.taxWithholdingRateResident ?? 10}%
+                Áp dụng T{settings.currentMonth}/{settings.currentYear}: {effWithholding.taxWithholdingRateResident ?? 10}%
               </span>
             </div>
 
@@ -1793,6 +1825,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
 
       {/* Modal Sửa Biểu Thuế Lũy Tiến */}
       <EditTaxBracketsModal
+        key={`tax-brackets-${isEditBracketsOpen}-${settings.currentYear}-${settings.currentMonth}`}
         isOpen={isEditBracketsOpen}
         onClose={() => setIsEditBracketsOpen(false)}
         settings={settings}
@@ -1806,6 +1839,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
 
       {/* Modal Sửa Thiết Lập Miễn Thuế */}
       <EditTaxExemptionModal
+        key={`tax-exemption-${isEditExemptionOpen}-${settings.currentYear}-${settings.currentMonth}`}
         isOpen={isEditExemptionOpen}
         onClose={() => setIsEditExemptionOpen(false)}
         settings={settings}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Lock,
   Eye,
@@ -23,7 +23,8 @@ import {
   Building2,
   Cloud,
   ArrowUpDown,
-  Phone
+  Phone,
+  Trash2
 } from 'lucide-react';
 import { useAuthRole, createNewDatabaseAdminUser } from '../context/AuthRoleContext';
 import { SystemSettings, GoogleSyncState, UserRole } from '../types';
@@ -39,6 +40,7 @@ import {
   DriveSpreadsheetItem,
   DriveFolderInfo,
   fetchSpreadsheetDetails,
+  fetchSpreadsheetLegalInfo,
   extractSpreadsheetId,
   createNewCompanySpreadsheet,
   ensureSpreadsheetInHRSalaryFolder,
@@ -78,8 +80,14 @@ export interface SavedDatabaseInfo {
   id: string;
   name: string;
   url: string;
+  companyName?: string;
+  taxCode?: string;
+  ownerEmail?: string;
+  source?: 'linked' | 'drive';
   savedAt?: string;
 }
+
+const SAVED_DATABASES_LIST_KEY = 'payroll_saved_databases_list';
 
 export const getSavedDatabaseInfo = (): SavedDatabaseInfo | null => {
   try {
@@ -91,6 +99,10 @@ export const getSavedDatabaseInfo = (): SavedDatabaseInfo | null => {
           id: parsed.id,
           name: parsed.name || 'Bảng tính Google Sheets',
           url: parsed.url || `https://docs.google.com/spreadsheets/d/${parsed.id}/edit`,
+          companyName: parsed.companyName,
+          taxCode: parsed.taxCode,
+          ownerEmail: parsed.ownerEmail,
+          source: parsed.source,
           savedAt: parsed.savedAt
         };
       }
@@ -112,7 +124,96 @@ export const getSavedDatabaseInfo = (): SavedDatabaseInfo | null => {
   return null;
 };
 
-export const saveDatabaseConnectionToStorage = (info: { id: string; name?: string | null; url?: string | null }) => {
+export const getSavedDatabaseList = (): SavedDatabaseInfo[] => {
+  try {
+    const raw = localStorage.getItem(SAVED_DATABASES_LIST_KEY);
+    let list: SavedDatabaseInfo[] = [];
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        list = parsed
+          .filter((item: any) => item && typeof item.id === 'string' && item.id.trim())
+          .map((item: any) => ({
+            id: item.id.trim(),
+            name: item.name || 'Bảng tính Google Sheets',
+            url: item.url || `https://docs.google.com/spreadsheets/d/${item.id.trim()}/edit`,
+            companyName: item.companyName || undefined,
+            taxCode: item.taxCode || undefined,
+            ownerEmail: item.ownerEmail || undefined,
+            source: item.source === 'drive' ? 'drive' : 'linked',
+            savedAt: item.savedAt
+          }));
+      }
+    }
+    const lastSaved = getSavedDatabaseInfo();
+    if (lastSaved && !list.some(item => item.id === lastSaved.id)) {
+      list = [{ ...lastSaved, source: lastSaved.source || 'linked' }, ...list];
+    }
+    return list;
+  } catch (e) {
+    console.warn('Lỗi đọc danh sách cơ sở dữ liệu đã lưu:', e);
+    return [];
+  }
+};
+
+export const upsertSavedDatabaseToList = (info: {
+  id: string;
+  name?: string | null;
+  url?: string | null;
+  companyName?: string | null;
+  taxCode?: string | null;
+  ownerEmail?: string | null;
+  source?: 'linked' | 'drive';
+}): SavedDatabaseInfo[] => {
+  try {
+    if (!info.id) return getSavedDatabaseList();
+    const cleanId = info.id.trim();
+    const current = getSavedDatabaseList();
+    const existing = current.find(item => item.id === cleanId);
+    const updatedItem: SavedDatabaseInfo = {
+      id: cleanId,
+      name: info.name || existing?.name || 'Bảng tính Google Sheets',
+      url: info.url || existing?.url || `https://docs.google.com/spreadsheets/d/${cleanId}/edit`,
+      companyName: info.companyName || existing?.companyName || undefined,
+      taxCode: info.taxCode || existing?.taxCode || undefined,
+      ownerEmail: info.ownerEmail || existing?.ownerEmail || undefined,
+      source: info.source || existing?.source || 'linked',
+      savedAt: new Date().toISOString()
+    };
+    const nextList = [updatedItem, ...current.filter(item => item.id !== cleanId)];
+    localStorage.setItem(SAVED_DATABASES_LIST_KEY, JSON.stringify(nextList));
+    return nextList;
+  } catch (e) {
+    console.warn('Lỗi lưu danh sách cơ sở dữ liệu:', e);
+    return [];
+  }
+};
+
+export const removeSavedDatabaseFromList = (id: string): SavedDatabaseInfo[] => {
+  try {
+    const nextList = getSavedDatabaseList().filter(item => item.id !== id);
+    localStorage.setItem(SAVED_DATABASES_LIST_KEY, JSON.stringify(nextList));
+    const currentSaved = getSavedDatabaseInfo();
+    if (currentSaved?.id === id) {
+      localStorage.removeItem('payroll_saved_database_info');
+      localStorage.removeItem('payroll_saved_database_url');
+    }
+    return nextList;
+  } catch (e) {
+    console.warn('Lỗi xóa cơ sở dữ liệu khỏi danh sách đã lưu:', e);
+    return [];
+  }
+};
+
+export const saveDatabaseConnectionToStorage = (info: {
+  id: string;
+  name?: string | null;
+  url?: string | null;
+  companyName?: string | null;
+  taxCode?: string | null;
+  ownerEmail?: string | null;
+  source?: 'linked' | 'drive';
+}) => {
   try {
     if (!info.id) return;
     const url = info.url || `https://docs.google.com/spreadsheets/d/${info.id}/edit`;
@@ -120,10 +221,20 @@ export const saveDatabaseConnectionToStorage = (info: { id: string; name?: strin
       id: info.id,
       name: info.name || 'Bảng tính Google Sheets',
       url,
+      companyName: info.companyName || undefined,
+      taxCode: info.taxCode || undefined,
+      ownerEmail: info.ownerEmail || undefined,
+      source: info.source,
       savedAt: new Date().toISOString()
     };
     localStorage.setItem('payroll_saved_database_info', JSON.stringify(payload));
     localStorage.setItem('payroll_saved_database_url', url);
+
+    // Nếu là link đã gán hoặc đã nằm trong danh sách lưu thì cập nhật lại danh sách lưu trữ
+    const existingList = getSavedDatabaseList();
+    if (info.source === 'linked' || existingList.some(item => item.id === info.id)) {
+      upsertSavedDatabaseToList({ ...info, url });
+    }
   } catch (e) {
     console.warn('Lỗi lưu saved database info vào localStorage:', e);
   }
@@ -181,6 +292,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [isGoogleProcessing, setIsGoogleProcessing] = useState(false);
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
   const [driveFiles, setDriveFiles] = useState<DriveSpreadsheetItem[]>([]);
+  const [savedLinkedDbs, setSavedLinkedDbs] = useState<SavedDatabaseInfo[]>(() => getSavedDatabaseList());
   const [hrSalaryFolder, setHrSalaryFolder] = useState<DriveFolderInfo | null>(null);
   const [customSheetInput, setCustomSheetInput] = useState('');
   const [fileSearchQuery, setFileSearchQuery] = useState('');
@@ -225,6 +337,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setShowForgotPasswordConfirmModal(false);
     setShowForgotPasswordNoticeModal(false);
 
+    setSavedLinkedDbs(getSavedDatabaseList());
+
     const currentSaved = getSavedDatabaseInfo();
     if (syncState.spreadsheetId) {
       setSelectedFileId(syncState.spreadsheetId);
@@ -246,7 +360,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   }, [users]);
 
-  // Helper: scan HR-Salary folder on Google Drive and enrich companyName/taxCode
+  // Helper: scan HR-Salary folder on Google Drive and enrich companyName/taxCode (+ refresh saved linked DBs)
   const handleLoadDriveFiles = useCallback(async () => {
     if (!hasValidGoogleToken()) return;
     setIsLoadingFiles(true);
@@ -255,9 +369,50 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       const { folder, files } = await listDriveSpreadsheets();
       setHrSalaryFolder(folder);
       setDriveFiles(files);
+
+      let enrichedDriveFiles = files;
       if (files.length > 0) {
-        const enriched = await enrichDriveSpreadsheets(files);
-        setDriveFiles(enriched);
+        enrichedDriveFiles = await enrichDriveSpreadsheets(files);
+        setDriveFiles(enrichedDriveFiles);
+      }
+
+      // Cập nhật thông tin đơn vị & MST cho các cơ sở dữ liệu đã lưu từ link ngoài thư mục
+      const driveIdSet = new Set(enrichedDriveFiles.map(f => f.id));
+      const currentSavedList = getSavedDatabaseList();
+      if (currentSavedList.length > 0) {
+        const refreshedSaved = await Promise.all(
+          currentSavedList.map(async item => {
+            const driveMatch = enrichedDriveFiles.find(d => d.id === item.id);
+            if (driveMatch) {
+              return {
+                ...item,
+                name: driveMatch.name || item.name,
+                url: driveMatch.webViewLink || item.url,
+                companyName: driveMatch.companyName || item.companyName,
+                taxCode: driveMatch.taxCode || item.taxCode,
+                ownerEmail: driveMatch.ownerEmail || item.ownerEmail
+              };
+            }
+            if (!driveIdSet.has(item.id)) {
+              try {
+                const legal = await fetchSpreadsheetLegalInfo(item.id);
+                if (legal) {
+                  return {
+                    ...item,
+                    name: legal.title || item.name,
+                    companyName: legal.companyName || item.companyName,
+                    taxCode: legal.taxCode || item.taxCode
+                  };
+                }
+              } catch (_) {}
+            }
+            return item;
+          })
+        );
+        try {
+          localStorage.setItem(SAVED_DATABASES_LIST_KEY, JSON.stringify(refreshedSaved));
+        } catch (_) {}
+        setSavedLinkedDbs(refreshedSaved);
       }
     } catch (err: any) {
       console.warn('Lỗi khi tải danh sách file Google Drive:', err);
@@ -334,6 +489,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     try {
       const res = await googleSignIn();
       if (res) {
+        const isDifferentGoogleAccount =
+          Boolean(syncState.userEmail) &&
+          Boolean(res.user.email) &&
+          syncState.userEmail!.toLowerCase() !== res.user.email!.toLowerCase();
+
+        if (isDifferentGoogleAccount) {
+          markSpreadsheetHydrated(null, false);
+          autoHydratedIdRef.current = null;
+        }
+
         localStorage.setItem('payroll_is_demo_mode', 'false');
         setSyncState(prev => ({
           ...prev,
@@ -341,6 +506,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           isDemoMode: false,
           userEmail: res.user.email,
           userDisplayName: res.user.displayName,
+          ...(isDifferentGoogleAccount
+            ? { isDataLoaded: false, loadedSpreadsheetId: null }
+            : {}),
           syncMessage: `Đã kết nối tài khoản Google: ${res.user.email}`
         }));
         setSuccessMessage(`Đã kết nối Google: ${res.user.displayName || res.user.email}`);
@@ -397,7 +565,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     await triggerLoadDatabase(file.id, file.name, fileUrl);
   };
 
-  // Step 2b: Connect via direct link / ID
+  // Step 2b: Connect via direct link / ID & persist into saved database list for future selection
   const handleConnectCustomSheet = async () => {
     if (!customSheetInput.trim()) return;
     if (!isGoogleConnectedValid) {
@@ -409,13 +577,45 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     try {
       const cleanId = extractSpreadsheetId(customSheetInput);
       const details = await fetchSpreadsheetDetails(cleanId);
-      const { folder, moved } = await ensureSpreadsheetInHRSalaryFolder(cleanId);
-      setHrSalaryFolder(folder);
+      const legalInfo = await fetchSpreadsheetLegalInfo(cleanId).catch(() => null);
+
+      let moved = false;
+      try {
+        const moveRes = await ensureSpreadsheetInHRSalaryFolder(cleanId);
+        setHrSalaryFolder(moveRes.folder);
+        moved = moveRes.moved;
+      } catch (moveErr) {
+        console.warn('Không thể di chuyển bảng tính chia sẻ vào thư mục HR-Salary, vẫn tiếp tục lưu link:', moveErr);
+      }
+
+      // Lưu ngay vào danh sách cơ sở dữ liệu để lựa chọn cho các lần đăng nhập sau
+      const nextSavedList = upsertSavedDatabaseToList({
+        id: details.id,
+        name: details.title,
+        url: details.url,
+        companyName: legalInfo?.companyName || undefined,
+        taxCode: legalInfo?.taxCode || undefined,
+        source: 'linked'
+      });
+      setSavedLinkedDbs(nextSavedList);
+      saveDatabaseConnectionToStorage({
+        id: details.id,
+        name: details.title,
+        url: details.url,
+        companyName: legalInfo?.companyName || undefined,
+        taxCode: legalInfo?.taxCode || undefined,
+        source: 'linked'
+      });
+
       setCustomSheetInput('');
       autoHydratedIdRef.current = details.id;
-      await triggerLoadDatabase(details.id, details.title, details.url);
-      if (moved) {
-        setSuccessMessage(`Đã kết nối "${details.title}" (đã chuyển vào thư mục ${GOOGLE_DRIVE_FOLDER_NAME}) và nạp xong dữ liệu!`);
+      const loadedOk = await triggerLoadDatabase(details.id, details.title, details.url);
+      if (loadedOk) {
+        setSuccessMessage(
+          moved
+            ? `Đã kết nối "${details.title}", lưu vào danh sách cơ sở dữ liệu (thư mục ${GOOGLE_DRIVE_FOLDER_NAME}) và nạp xong dữ liệu!`
+            : `Đã kết nối "${details.title}" và lưu vào danh sách cơ sở dữ liệu để lựa chọn sau này!`
+        );
       }
       handleLoadDriveFiles();
     } catch (err: any) {
@@ -423,6 +623,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     } finally {
       setIsGoogleProcessing(false);
     }
+  };
+
+  const handleRemoveSavedLink = (dbId: string, dbLabel: string) => {
+    const nextList = removeSavedDatabaseFromList(dbId);
+    setSavedLinkedDbs(nextList);
+    if (selectedFileId === dbId && !driveFiles.some(f => f.id === dbId)) {
+      setSelectedFileId(null);
+      setSelectedFileName(null);
+      setSelectedFileUrl(null);
+    }
+    setSuccessMessage(`Đã xóa "${dbLabel}" khỏi danh sách link đã lưu trên trình duyệt.`);
+    setTimeout(() => setSuccessMessage(null), 3000);
   };
 
   // Step 2c: Create new DB in HR-Salary
@@ -505,7 +717,41 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     isHydratedForSelected &&
     !isGoogleProcessing;
 
-  const selectedDriveMeta = driveFiles.find(f => f.id === selectedFileId);
+  type CombinedDatabaseItem = DriveSpreadsheetItem & {
+    isSavedLink?: boolean;
+    inDriveFolder?: boolean;
+  };
+
+  const combinedDatabaseFiles = useMemo<CombinedDatabaseItem[]>(() => {
+    const driveIdSet = new Set(driveFiles.map(f => f.id));
+    const savedIdSet = new Set(savedLinkedDbs.map(s => s.id));
+
+    const merged: CombinedDatabaseItem[] = driveFiles.map(f => ({
+      ...f,
+      inDriveFolder: true,
+      isSavedLink: savedIdSet.has(f.id)
+    }));
+
+    savedLinkedDbs.forEach(saved => {
+      if (!driveIdSet.has(saved.id)) {
+        merged.push({
+          id: saved.id,
+          name: saved.name,
+          webViewLink: saved.url,
+          modifiedTime: saved.savedAt,
+          companyName: saved.companyName,
+          taxCode: saved.taxCode,
+          ownerEmail: saved.ownerEmail,
+          isSavedLink: true,
+          inDriveFolder: false
+        });
+      }
+    });
+
+    return merged;
+  }, [driveFiles, savedLinkedDbs]);
+
+  const selectedDriveMeta = combinedDatabaseFiles.find(f => f.id === selectedFileId);
   const displayCompanyName =
     selectedDriveMeta?.companyName || settings.companyName || selectedFileName || 'Chưa chọn doanh nghiệp';
   const displayTaxCode = selectedDriveMeta?.taxCode || settings.taxCode || '---';
@@ -555,13 +801,14 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     if (onClose) onClose();
   };
 
-  const filteredFiles = driveFiles.filter(f => {
+  const filteredFiles = combinedDatabaseFiles.filter(f => {
     const q = fileSearchQuery.trim().toLowerCase();
     if (!q) return true;
     return (
       f.name.toLowerCase().includes(q) ||
       (f.companyName || '').toLowerCase().includes(q) ||
-      (f.taxCode || '').toLowerCase().includes(q)
+      (f.taxCode || '').toLowerCase().includes(q) ||
+      f.id.toLowerCase().includes(q)
     );
   });
 
@@ -933,13 +1180,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 </div>
               )}
 
-              {/* Scrollable HR-Salary Folder DB List */}
+              {/* Scrollable HR-Salary Folder + Saved Linked DB List */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="text-xs font-semibold text-slate-700">
-                    Danh sách cơ sở dữ liệu trong thư mục {hrSalaryFolder?.name || GOOGLE_DRIVE_FOLDER_NAME}
+                    Danh sách cơ sở dữ liệu ({hrSalaryFolder?.name || GOOGLE_DRIVE_FOLDER_NAME} &amp; Link đã lưu)
                   </div>
-                  {driveFiles.length > 3 && (
+                  {combinedDatabaseFiles.length > 3 && (
                     <div className="relative">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
                       <input
@@ -955,11 +1202,36 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
                 <div className="border border-slate-200 rounded-xl bg-white overflow-y-auto max-h-60 divide-y divide-slate-200">
                   {!isGoogleConnectedValid ? (
-                    <div className="p-6 text-center text-xs text-slate-500">
-                      Kết nối tài khoản Google ở Bước 1 để hiển thị danh sách cơ sở dữ liệu trong thư mục{' '}
-                      <strong>{GOOGLE_DRIVE_FOLDER_NAME}</strong>.
-                    </div>
-                  ) : isLoadingFiles && driveFiles.length === 0 ? (
+                    combinedDatabaseFiles.length > 0 ? (
+                      <div className="divide-y divide-slate-200">
+                        <div className="px-3.5 py-2 bg-amber-50/70 text-[11px] text-amber-800 font-medium">
+                          Đã lưu {combinedDatabaseFiles.length} cơ sở dữ liệu. Hãy kết nối Google ở Bước 1 để nạp dữ liệu &amp; đăng nhập.
+                        </div>
+                        {combinedDatabaseFiles.map(file => (
+                          <div key={file.id} className="p-3 opacity-75 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-slate-800 uppercase truncate">
+                                {file.companyName || file.name}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500 truncate">
+                                File: {file.name} {file.taxCode ? `· MST: ${file.taxCode}` : ''}
+                              </div>
+                            </div>
+                            {file.isSavedLink && (
+                              <span className="shrink-0 px-2 py-0.5 bg-violet-50 text-violet-700 border border-violet-200 rounded-md text-[10px] font-semibold">
+                                Link đã lưu
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-6 text-center text-xs text-slate-500">
+                        Kết nối tài khoản Google ở Bước 1 để hiển thị danh sách cơ sở dữ liệu trong thư mục{' '}
+                        <strong>{GOOGLE_DRIVE_FOLDER_NAME}</strong>.
+                      </div>
+                    )
+                  ) : isLoadingFiles && combinedDatabaseFiles.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
                       <RefreshCw className="w-4 h-4 animate-spin text-slate-400" />
                       <span>Đang quét thư mục {GOOGLE_DRIVE_FOLDER_NAME} trên Google Drive...</span>
@@ -981,8 +1253,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                           }`}
                         >
                           <div className="space-y-0.5 min-w-0">
-                            <div className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-tight break-words">
-                              {file.companyName || file.name}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="text-xs sm:text-sm font-bold text-slate-900 uppercase tracking-tight break-words min-w-0">
+                                {file.companyName || file.name}
+                              </div>
+                              {file.isSavedLink && !file.inDriveFolder && (
+                                <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-violet-700 text-[10px] font-semibold">
+                                  <Link2 className="w-2.5 h-2.5" />
+                                  <span>Đã lưu từ link</span>
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] font-mono text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5 min-w-0">
                               <span className="truncate max-w-full sm:max-w-[340px]" title={file.name}>
@@ -995,25 +1275,39 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2">
-                            {isSelected ? (
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              {isSelected ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectAndConnectDb(file)}
+                                  disabled={isThisLoading || isGoogleProcessing}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-70"
+                                >
+                                  {isThisLoading && <RefreshCw className="w-3 h-3 animate-spin" />}
+                                  <span>{isThisLoading ? 'Đang nạp...' : 'Đang chọn'}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectAndConnectDb(file)}
+                                  disabled={isGoogleProcessing || hydrationStatus === 'loading'}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
+                                >
+                                  <span>Kết nối DB</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {file.isSavedLink && (
                               <button
                                 type="button"
-                                onClick={() => handleSelectAndConnectDb(file)}
-                                disabled={isThisLoading || isGoogleProcessing}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-70"
+                                onClick={() => handleRemoveSavedLink(file.id, file.companyName || file.name)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                                title="Xóa khỏi danh sách link đã lưu (không xóa file trên Google Drive)"
                               >
-                                {isThisLoading && <RefreshCw className="w-3 h-3 animate-spin" />}
-                                <span>{isThisLoading ? 'Đang nạp...' : 'Đang chọn'}</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleSelectAndConnectDb(file)}
-                                disabled={isGoogleProcessing || hydrationStatus === 'loading'}
-                                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold shadow-2xs cursor-pointer disabled:opacity-50"
-                              >
-                                <span>Kết nối DB</span>
+                                <Trash2 className="w-3 h-3" />
+                                <span>Bỏ lưu link</span>
                               </button>
                             )}
                           </div>
@@ -1035,6 +1329,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     placeholder="https://docs.google.com/spreadsheets/d/..."
                     value={customSheetInput}
                     onChange={e => setCustomSheetInput(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleConnectCustomSheet();
+                      }
+                    }}
                     disabled={!isGoogleConnectedValid || isGoogleProcessing}
                     className="w-full sm:flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100"
                   />
@@ -1048,6 +1348,9 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     <span>Kiểm tra link</span>
                   </button>
                 </div>
+                <p className="text-[11px] text-slate-500">
+                  Link kết nối thành công sẽ tự động được lưu vào danh sách cơ sở dữ liệu phía trên để lựa chọn cho các lần đăng nhập sau.
+                </p>
               </div>
             </section>
           </div>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Printer, X, FileSpreadsheet, Building, Layers, Download } from 'lucide-react';
 import { Employee, PayrollRecord, SystemSettings, Department } from '../types';
-import { formatVND } from '../utils/payrollCalculator';
+import { formatVND, getStandardWorkDaysForMonth, getInsuranceRatesForMonth } from '../utils/payrollCalculator';
 import * as XLSX from 'xlsx';
 
 interface PrintPayrollModalProps {
@@ -158,7 +158,7 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
           dep?.name || '',
           pos?.name || '',
           Number(emp?.baseSalary) || Number(p.baseSalary) || 0,
-          p.standardDays || settings.standardWorkDays || 24,
+          p.standardDays || (settings ? getStandardWorkDaysForMonth(settings, settings.currentYear, settings.currentMonth) : 24),
           p.actualWorkDays || 0,
           p.mainSalary || 0,
           totalOt,
@@ -245,6 +245,12 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
     const totalTax = sheetPayrolls.reduce((sum, p) => sum + (Number(p.personalIncomeTax) || 0), 0);
     const totalNet = sheetPayrolls.reduce((sum, p) => sum + (Number(p.netSalary) || 0), 0);
     const totalCompanyInsurance = sheetPayrolls.reduce((sum, p) => sum + (Number(p.totalInsuranceEmployer) || 0), 0);
+    const activeRates = settings ? getInsuranceRatesForMonth(settings, settings.currentYear, settings.currentMonth) : null;
+    const empBhxh = activeRates?.socialInsRateEmployee ?? settings?.socialInsRateEmployee ?? 8;
+    const empBhyt = activeRates?.healthInsRateEmployee ?? settings?.healthInsRateEmployee ?? 1.5;
+    const empBhtn = activeRates?.unemploymentInsRateEmployee ?? settings?.unemploymentInsRateEmployee ?? 1;
+    const empInsTotalStr = (empBhxh + empBhyt + empBhtn).toFixed(1).replace(/\.0$/, '');
+    const activeStdDays = settings ? getStandardWorkDaysForMonth(settings, settings.currentYear, settings.currentMonth) : 24;
 
     return (
       <div 
@@ -279,11 +285,11 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
           <p className="text-xs italic text-slate-600 font-medium mt-0.5">
             {department ? (
               <>
-                Bộ phận / Phòng ban: <strong>{department.name}</strong> • Tháng {settings?.currentMonth} năm {settings?.currentYear} - Ngày công chuẩn: {settings?.standardWorkDays || 24} ngày ({sheetPayrolls.length} nhân viên)
+                Bộ phận / Phòng ban: <strong>{department.name}</strong> • Tháng {settings?.currentMonth} năm {settings?.currentYear} - Ngày công chuẩn: {activeStdDays} ngày ({sheetPayrolls.length} nhân viên)
               </>
             ) : (
               <>
-                Tháng {settings?.currentMonth} năm {settings?.currentYear} - Ngày công chuẩn: {settings?.standardWorkDays || 24} ngày (Toàn đơn vị: {sheetPayrolls.length} nhân viên)
+                Tháng {settings?.currentMonth} năm {settings?.currentYear} - Ngày công chuẩn: {activeStdDays} ngày (Toàn đơn vị: {sheetPayrolls.length} nhân viên)
               </>
             )}
           </p>
@@ -304,7 +310,7 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
               <th colSpan={4} className="border border-slate-400 p-1 bg-emerald-50">CÁC KHOẢN THU NHẬP</th>
               <th rowSpan={2} className="border border-slate-400 p-1 bg-emerald-100 font-black">TỔNG GROSS</th>
               <th colSpan={3} className="border border-slate-400 p-1 bg-amber-50">
-                TRÍCH NỘP BHXH NLĐ ({((settings?.socialInsRateEmployee || 0) + (settings?.healthInsRateEmployee || 0) + (settings?.unemploymentInsRateEmployee || 0)).toFixed(1).replace(/\.0$/, '')}%)
+                TRÍCH NỘP BHXH NLĐ ({empInsTotalStr}%)
               </th>
               <th colSpan={2} className="border border-slate-400 p-1 bg-blue-50">THUẾ TNCN</th>
               <th rowSpan={2} className="border border-slate-400 p-1">Tạm ứng</th>
@@ -316,9 +322,9 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
               <th className="border border-slate-400 p-1">Làm thêm</th>
               <th className="border border-slate-400 p-1">Phụ cấp</th>
               <th className="border border-slate-400 p-1">Tiền ăn</th>
-              <th className="border border-slate-400 p-1">BHXH({settings?.socialInsRateEmployee || 8}%)</th>
-              <th className="border border-slate-400 p-1">BHYT({settings?.healthInsRateEmployee || 1.5}%)</th>
-              <th className="border border-slate-400 p-1">BHTN({settings?.unemploymentInsRateEmployee || 1}%)</th>
+              <th className="border border-slate-400 p-1">BHXH({empBhxh}%)</th>
+              <th className="border border-slate-400 p-1">BHYT({empBhyt}%)</th>
+              <th className="border border-slate-400 p-1">BHTN({empBhtn}%)</th>
               <th className="border border-slate-400 p-1">TN Chịu thuế</th>
               <th className="border border-slate-400 p-1 text-red-600 font-bold">Thuế TNCN</th>
             </tr>

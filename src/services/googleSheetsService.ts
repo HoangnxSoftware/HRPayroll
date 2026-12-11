@@ -23,9 +23,21 @@ import {
   DependentDeductionPeriod,
   AppUser,
   UserRole,
-  RolePermissions
+  RolePermissions,
+  InsuranceRatePeriod,
+  OvertimeRatePeriod,
+  FamilyDeductionPeriod,
+  TaxBracketPeriod,
+  TaxWithholdingPeriod,
+  TaxExemptionPeriod,
+  TaxCalculationMethod
 } from '../types';
-import { DEFAULT_TAX_BRACKETS, DEFAULT_TAX_EXEMPTION_RULES } from '../utils/payrollCalculator';
+import {
+  DEFAULT_TAX_BRACKETS,
+  DEFAULT_TAX_EXEMPTION_RULES,
+  normalizeToMonthKey,
+  calculateStandardDaysFromPolicy
+} from '../utils/payrollCalculator';
 import { hashPasswordForStorage } from '../utils/passwordUtils';
 
 export interface FullPayrollData {
@@ -100,7 +112,10 @@ export const SHEET_NAMES = [
   'PhuCap_DacThu',
   'Bang_ChamCong',
   'Bang_ThanhToanLuong',
-  'TaiKhoan_NguoiDung'
+  'TaiKhoan_NguoiDung',
+  'NgayCongChuan_Thang',
+  'CauHinh_TyLeBHXH',
+  'CauHinh_LuongThue_ThoiDiem'
 ];
 
 /** Tên thư mục quản lý tập trung cơ sở dữ liệu trên Google Drive */
@@ -516,6 +531,10 @@ export const exportDataToGoogleSheets = async (
     ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần miễn thuế trang phục (VNĐ/tháng)', String(exRules.uniformExemptMonthlyCap ?? 416667), '416,667 đ/tháng'],
     ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế điện thoại & liên lạc', exRules.phoneExemptMode, 'Theo quy chế khoán chi nội bộ'],
     ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế xăng xe & công tác', exRules.travelExemptMode, 'Theo quy chế khoán chi nội bộ'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Phương thức tính thuế mặc định', data.settings.defaultTaxMethod || 'progressive', 'progressive: Lũy tiến | withholding_resident: Khấu trừ %'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Tỷ lệ khấu trừ tại nguồn cư trú (%)', `${data.settings.taxWithholdingRateResident ?? 10}%`, 'Mặc định 10% theo Thông tư 111'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Ngưỡng chi trả khấu trừ tại nguồn (VNĐ/lần)', String(data.settings.taxWithholdingThreshold ?? 5000000), 'Mức chi trả từ ngưỡng trở lên khấu trừ tại nguồn'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Thuế suất cá nhân không cư trú (%)', `${data.settings.taxWithholdingRateNonResident ?? 20}%`, 'Mặc định 20% theo Luật Thuế TNCN'],
     ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Căn cứ pháp lý / Ghi chú quy định', exRules.legalNote || 'Luật Thuế TNCN & Nghị định hướng dẫn thi hành', ''],
 
     // VI. Thống kê danh mục hệ thống
@@ -1385,6 +1404,173 @@ export const exportDataToGoogleSheets = async (
     ])
   ];
 
+  // 3.14 Sheet NgayCongChuan_Thang (Bảng thiết lập ngày công chuẩn & chính sách ngày nghỉ từng tháng)
+  const policyLabels: Record<string, string> = {
+    sundays_and_half_saturdays: 'Nghỉ tất cả CN + 2 T7',
+    all_sundays: 'CN: Nghỉ tất cả Chủ nhật',
+    half_sundays: '1/2 CN: Nghỉ 2 Chủ nhật',
+    all_weekends: 'T7 + CN: Nghỉ cả T7 & CN',
+    custom: 'Tự thiết lập số ngày công'
+  };
+  const activeYear = data.settings.currentYear || 2026;
+  const monthKeySet = new Set<string>();
+  Object.keys(data.settings.monthlyStandardConfigs || {}).forEach(k => {
+    const norm = normalizeToMonthKey(k);
+    if (norm) monthKeySet.add(norm);
+  });
+  Object.keys(data.settings.monthlyPolicyConfigs || {}).forEach(k => {
+    const norm = normalizeToMonthKey(k);
+    if (norm) monthKeySet.add(norm);
+  });
+  for (let m = 1; m <= 12; m++) {
+    monthKeySet.add(`${activeYear}-${String(m).padStart(2, '0')}`);
+  }
+  const sortedMonthKeys = Array.from(monthKeySet).sort((a, b) => a.localeCompare(b));
+  const monthlyStandardHeader = [
+    'Mã Tháng (YYYY-MM)',
+    'Năm',
+    'Tháng',
+    'Chính Sách Ngày Nghỉ Cố Định',
+    'Tên Chính Sách',
+    'Ngày Công Chuẩn',
+    'Số Ngày Lễ Trong Tháng'
+  ];
+  const monthlyStandardRows = [
+    monthlyStandardHeader,
+    ...sortedMonthKeys.map(key => {
+      const [yStr, mStr] = key.split('-');
+      const yr = parseInt(yStr, 10) || activeYear;
+      const mo = parseInt(mStr, 10) || 1;
+      const pol = (data.settings.monthlyPolicyConfigs?.[key] || data.settings.fixedDaysOffPolicy || 'sundays_and_half_saturdays') as FixedDaysOffPolicy;
+      const days = data.settings.monthlyStandardConfigs?.[key] ?? (
+        pol !== 'custom'
+          ? calculateStandardDaysFromPolicy(yr, mo, pol, data.settings.holidays || [])
+          : (data.settings.standardWorkDays || 24)
+      );
+      const holCount = (data.settings.holidays || []).filter(h => (h.date || '').startsWith(`${key}-`)).length;
+      return [
+        key,
+        String(yr),
+        String(mo),
+        pol,
+        policyLabels[pol] || pol,
+        String(days),
+        String(holCount)
+      ];
+    })
+  ];
+
+  // 3.15 Sheet CauHinh_TyLeBHXH (Cấu hình tỷ lệ đóng BHXH theo từng thời điểm)
+  const insuranceRatePeriodHeader = [
+    'Tên Giai Đoạn / Căn Cứ',
+    'Từ Tháng (YYYY-MM)',
+    'Đến Tháng (YYYY-MM)',
+    'BHXH NLĐ (%)',
+    'BHYT NLĐ (%)',
+    'BHTN NLĐ (%)',
+    'BHXH DN (%)',
+    'BHYT DN (%)',
+    'BHTN DN (%)',
+    'KPCĐ DN (%)',
+    'Ghi Chú',
+    'ID'
+  ];
+  const insuranceRatePeriodRows = [
+    insuranceRatePeriodHeader,
+    ...(data.settings.insuranceRatePeriods || []).map(p => [
+      p.name || '',
+      normalizeToMonthKey(p.fromMonth) || p.fromMonth || '',
+      p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : '',
+      String(p.socialInsRateEmployee ?? 0),
+      String(p.healthInsRateEmployee ?? 0),
+      String(p.unemploymentInsRateEmployee ?? 0),
+      String(p.socialInsRateEmployer ?? 0),
+      String(p.healthInsRateEmployer ?? 0),
+      String(p.unemploymentInsRateEmployer ?? 0),
+      String(p.tradeUnionRateEmployer ?? 0),
+      p.note || '',
+      p.id
+    ])
+  ];
+
+  // 3.16 Sheet CauHinh_LuongThue_ThoiDiem (Cấu hình OT, Gia cảnh, Biểu thuế, Khấu trừ, Miễn thuế theo thời điểm)
+  const payrollTaxPeriodHeader = [
+    'Loại Cấu Hình',
+    'Tên Giai Đoạn',
+    'Từ Tháng (YYYY-MM)',
+    'Đến Tháng (YYYY-MM)',
+    'Tóm Tắt Áp Dụng',
+    'Dữ Liệu Chi Tiết (JSON)',
+    'Ghi Chú',
+    'ID'
+  ];
+  const payrollTaxPeriodRows: string[][] = [
+    payrollTaxPeriodHeader,
+    ...(data.settings.otRatePeriods || []).map(p => [
+      'ot_rate',
+      p.name || '',
+      normalizeToMonthKey(p.fromMonth) || p.fromMonth || '',
+      p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : '',
+      `Thường ${Math.round((p.otWeekdayRate ?? 1.5) * 100)}% • CN ${Math.round((p.otWeekendRate ?? 2) * 100)}% • Lễ ${Math.round((p.otHolidayRate ?? 3) * 100)}% • Đêm +${Math.round((p.otNightBonusRate ?? 0.3) * 100)}%`,
+      JSON.stringify({
+        otWeekdayRate: p.otWeekdayRate,
+        otWeekendRate: p.otWeekendRate,
+        otHolidayRate: p.otHolidayRate,
+        otNightBonusRate: p.otNightBonusRate
+      }),
+      p.note || '',
+      p.id
+    ]),
+    ...(data.settings.familyDeductionPeriods || []).map(p => [
+      'family_deduction',
+      p.name || '',
+      normalizeToMonthKey(p.fromMonth) || p.fromMonth || '',
+      p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : '',
+      `Bản thân ${(p.personalDeduction || 0).toLocaleString('vi-VN')}đ • NPT ${(p.dependentDeduction || 0).toLocaleString('vi-VN')}đ • Ăn ca ${(p.monthlyMealFlatRate || 0).toLocaleString('vi-VN')}đ`,
+      JSON.stringify({
+        personalDeduction: p.personalDeduction,
+        dependentDeduction: p.dependentDeduction,
+        monthlyMealFlatRate: p.monthlyMealFlatRate
+      }),
+      p.note || '',
+      p.id
+    ]),
+    ...(data.settings.taxBracketPeriods || []).map(p => [
+      'tax_bracket',
+      p.name || '',
+      normalizeToMonthKey(p.fromMonth) || p.fromMonth || '',
+      p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : '',
+      `${(p.brackets || []).length} bậc thuế lũy tiến`,
+      JSON.stringify({ brackets: p.brackets || [] }),
+      p.note || '',
+      p.id
+    ]),
+    ...(data.settings.taxWithholdingPeriods || []).map(p => [
+      'tax_withholding',
+      p.name || '',
+      normalizeToMonthKey(p.fromMonth) || p.fromMonth || '',
+      p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : '',
+      `Cư trú ${p.taxWithholdingRateResident ?? 10}% (từ ${(p.taxWithholdingThreshold || 0).toLocaleString('vi-VN')}đ) • Không cư trú ${p.taxWithholdingRateNonResident ?? 20}%`,
+      JSON.stringify({
+        taxWithholdingRateResident: p.taxWithholdingRateResident,
+        taxWithholdingThreshold: p.taxWithholdingThreshold,
+        taxWithholdingRateNonResident: p.taxWithholdingRateNonResident
+      }),
+      p.note || '',
+      p.id
+    ]),
+    ...(data.settings.taxExemptionPeriods || []).map(p => [
+      'tax_exemption',
+      p.name || '',
+      normalizeToMonthKey(p.fromMonth) || p.fromMonth || '',
+      p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : '',
+      `OT trần ${p.rules?.otMonthlyHoursCap ?? 40}h/tháng & ${p.rules?.otYearlyHoursCap ?? 200}h/năm • Ăn ca ${(p.rules?.mealExemptMonthlyCap ?? 1200000).toLocaleString('vi-VN')}đ`,
+      JSON.stringify({ rules: p.rules }),
+      p.note || '',
+      p.id
+    ])
+  ];
+
   // 6. Gửi toàn bộ các bảng dữ liệu bằng API values:batchUpdate duy nhất với valueInputOption: 'RAW'
   // RAW đảm bảo Google Sheets lưu trữ nguyên bản toàn bộ dưới dạng TEXT, không tự động parse số hay ngày tháng!
   const updates = [
@@ -1404,6 +1590,9 @@ export const exportDataToGoogleSheets = async (
     { range: 'PhuCap_DacThu!A1', values: allowanceRows },
     { range: 'Bang_ChamCong!A1', values: timekeepingRows },
     { range: 'Bang_ThanhToanLuong!A1', values: payrollRows },
+    { range: 'NgayCongChuan_Thang!A1', values: monthlyStandardRows },
+    { range: 'CauHinh_TyLeBHXH!A1', values: insuranceRatePeriodRows },
+    { range: 'CauHinh_LuongThue_ThoiDiem!A1', values: payrollTaxPeriodRows },
     ...(data.users && data.users.length > 0 ? [{ range: 'TaiKhoan_NguoiDung!A1', values: userRows }] : [])
   ];
 
@@ -1489,6 +1678,13 @@ export const createEmptyCompanyData = (newCompany: NewCompanyInput): FullPayroll
       { id: 'pos-cn', code: 'CN', name: 'Công Nhân', responsibilityAllowance: 0 }
     ],
     holidays: initialSettings.holidays || [],
+    monthlyPolicyConfigs: {},
+    insuranceRatePeriods: initialSettings.insuranceRatePeriods || [],
+    otRatePeriods: [],
+    familyDeductionPeriods: [],
+    taxBracketPeriods: [],
+    taxWithholdingPeriods: [],
+    taxExemptionPeriods: [],
     taxBrackets: DEFAULT_TAX_BRACKETS,
     taxExemptionRules: DEFAULT_TAX_EXEMPTION_RULES
   };
@@ -1741,22 +1937,19 @@ export const importFullDataFromGoogleSheets = async (
         .trim();
     };
 
-    // Lấy base settings từ localStorage nếu có để không bị reset các trường khi nhập
-    let baseSettings: SystemSettings = initialSettings;
-    try {
-      const saved = localStorage.getItem('payroll_system_settings');
-      if (saved) {
-        baseSettings = { ...initialSettings, ...JSON.parse(saved) };
-      }
-      const savedAddress = localStorage.getItem('payroll_company_address');
-      if (savedAddress && savedAddress.trim()) {
-        baseSettings.address = savedAddress.trim();
-      }
-      const savedPhone = localStorage.getItem('payroll_company_phone');
-      if (savedPhone && savedPhone.trim() && savedPhone !== 'capped' && savedPhone !== 'fully_exempt') {
-        baseSettings.phoneNumber = savedPhone.trim();
-      }
-    } catch (e) {}
+    // Khởi tạo baseSettings sạch từ cấu hình mặc định (tuyệt đối không lấy cache localStorage của DB khác)
+    const baseSettings: SystemSettings = {
+      ...initialSettings,
+      companyName: '',
+      taxCode: '',
+      address: '',
+      phoneNumber: '',
+      directorName: '',
+      chiefAccountantName: '',
+      reportPreparerName: '',
+      monthlyStandardConfigs: {},
+      monthlyPolicyConfigs: {}
+    };
 
     if (sRows && sRows.length > 1) {
       const settingsMap = new Map<string, string>();
@@ -1860,19 +2053,9 @@ export const importFullDataFromGoogleSheets = async (
         true
       );
 
-      // Lưu đệm an toàn vào localStorage để bảo toàn thông tin công ty
-      try {
-        if (resolvedAddress && resolvedAddress.trim()) {
-          localStorage.setItem('payroll_company_address', resolvedAddress.trim());
-        }
-        if (resolvedPhone && resolvedPhone.trim() && resolvedPhone !== 'capped') {
-          localStorage.setItem('payroll_company_phone', resolvedPhone.trim());
-        }
-      } catch (_) {}
-
       const importedSettings: SystemSettings = {
         ...baseSettings,
-        companyName: getStringVal(['tên đơn vị / doanh nghiệp', 'tên đơn vị', 'tên công ty', 'doanh nghiệp', 'company', 'company name'], baseSettings.companyName),
+        companyName: getStringVal(['tên đơn vị / doanh nghiệp', 'tên đơn vị', 'tên công ty', 'doanh nghiệp', 'company', 'company name'], baseSettings.companyName) || initialSettings.companyName,
         taxCode: getStringVal(['mã số thuế (mst)', 'mã số thuế', 'mst', 'tax code', 'tax id'], baseSettings.taxCode),
         address: resolvedAddress,
         phoneNumber: resolvedPhone,
@@ -1910,6 +2093,10 @@ export const importFullDataFromGoogleSheets = async (
         dependentDeduction: parseNumber('giảm trừ 1 người phụ thuộc (vnđ/tháng)', parseNumber('giảm trừ người phụ thuộc (vnđ/người)', baseSettings.dependentDeduction)),
         standardMealPerDay: parseNumber('định mức ăn ca / ngày (vnđ/bữa)', parseNumber('định mức ăn ca / ngày (vnđ)', baseSettings.standardMealPerDay)),
         monthlyMealFlatRate: parseNumber('mức tiền ăn trưa khoán tối đa miễn thuế (vnđ/tháng)', parseNumber('mức tiền ăn trưa khoán tối đa miễn thuế (vnđ)', baseSettings.monthlyMealFlatRate)),
+        defaultTaxMethod: (settingsMap.get(cleanKey('phương thức tính thuế mặc định')) as TaxCalculationMethod) || baseSettings.defaultTaxMethod || 'progressive',
+        taxWithholdingRateResident: parsePercent('tỷ lệ khấu trừ tại nguồn cư trú (%)', baseSettings.taxWithholdingRateResident ?? 10),
+        taxWithholdingThreshold: parseNumber('ngưỡng chi trả khấu trừ tại nguồn (vnđ/lần)', baseSettings.taxWithholdingThreshold ?? 5000000),
+        taxWithholdingRateNonResident: parsePercent('thuế suất cá nhân không cư trú (%)', baseSettings.taxWithholdingRateNonResident ?? 20),
 
         // Tax exemption rules
         taxExemptionRules: {
@@ -1979,19 +2166,20 @@ export const importFullDataFromGoogleSheets = async (
 
   // 4. Đọc Ngày Nghỉ Lễ Tết Trong Năm (NgayNghi_LeTet)
   try {
-    const holRows = await fetchValues('NgayNghi_LeTet!A2:D100');
-    if (holRows.length > 0) {
+    const rawHolRows = await fetchValues('NgayNghi_LeTet!A1:D200');
+    if (rawHolRows.length >= 1) {
+      const holFirst = rawHolRows[0].map(c => String(c || '').trim().toLowerCase());
+      const holHasHeader = holFirst.some(c => c.includes('ngày nghỉ') || c.includes('tên ngày nghỉ') || c.includes('hưởng nguyên lương'));
+      const holRows = holHasHeader ? rawHolRows.slice(1) : rawHolRows;
       const holidays: Holiday[] = holRows
-        .filter(r => r && r[0] && r[1])
+        .filter(r => r && String(r[0] || '').trim() && String(r[1] || '').trim())
         .map((r, idx) => ({
           id: r[3] ? String(r[3]).trim() : `hol-imported-${idx + 1}`,
           date: String(r[0]).trim(),
           name: String(r[1]).trim(),
           isPaid: !String(r[2] || '').toLowerCase().includes('không')
         }));
-      if (holidays.length > 0) {
-        result.settings.holidays = holidays;
-      }
+      result.settings.holidays = holidays;
     }
   } catch (err) {
     console.warn('Lỗi đọc NgayNghi_LeTet:', err);
@@ -2028,12 +2216,194 @@ export const importFullDataFromGoogleSheets = async (
     console.warn('Lỗi đọc BieuThue_TNCN:', err);
   }
 
+  // 5a-1. Đọc Bảng Thiết Lập Ngày Công Chuẩn Từng Tháng (NgayCongChuan_Thang)
+  try {
+    const stdMonthRows = await fetchValues('NgayCongChuan_Thang!A1:G500');
+    if (stdMonthRows.length > 1) {
+      const parsedStandardConfigs: Record<string, number> = {};
+      const parsedPolicyConfigs: Record<string, FixedDaysOffPolicy> = {};
+      const validPolicies = new Set<string>([
+        'sundays_and_half_saturdays',
+        'all_sundays',
+        'half_sundays',
+        'all_weekends',
+        'custom'
+      ]);
+
+      for (const r of stdMonthRows.slice(1)) {
+        if (!r || !r[0]) continue;
+        const mKey = normalizeToMonthKey(String(r[0]).trim());
+        if (!mKey) continue;
+        const polRaw = String(r[3] || '').trim();
+        if (validPolicies.has(polRaw)) {
+          parsedPolicyConfigs[mKey] = polRaw as FixedDaysOffPolicy;
+        }
+        const daysNum = Number(String(r[5] || '').replace(/[^\d.-]/g, ''));
+        if (!isNaN(daysNum) && daysNum > 0) {
+          parsedStandardConfigs[mKey] = daysNum;
+        }
+      }
+
+      if (Object.keys(parsedStandardConfigs).length > 0) {
+        result.settings.monthlyStandardConfigs = parsedStandardConfigs;
+        const curKey = `${result.settings.currentYear}-${String(result.settings.currentMonth).padStart(2, '0')}`;
+        if (parsedStandardConfigs[curKey] > 0) {
+          result.settings.standardWorkDays = parsedStandardConfigs[curKey];
+        }
+      }
+      if (Object.keys(parsedPolicyConfigs).length > 0) {
+        result.settings.monthlyPolicyConfigs = parsedPolicyConfigs;
+      }
+    }
+  } catch (err) {
+    console.warn('Lỗi đọc NgayCongChuan_Thang:', err);
+  }
+
+  // 5a-2. Đọc Cấu Hình Tỷ Lệ Đóng BHXH Theo Từng Thời Điểm (CauHinh_TyLeBHXH)
+  try {
+    const insPeriodRows = await fetchValues('CauHinh_TyLeBHXH!A1:L200');
+    if (insPeriodRows.length >= 1) {
+      const parseNumCell = (val: any, fallback: number): number => {
+        if (val === undefined || val === null || val === '') return fallback;
+        const cleaned = String(val).replace('%', '').replace(/[^\d.-]/g, '');
+        const num = parseFloat(cleaned);
+        return isNaN(num) ? fallback : num;
+      };
+      const periods: InsuranceRatePeriod[] = insPeriodRows
+        .slice(1)
+        .filter(r => r && (r[0] || r[1]))
+        .map((r, idx) => {
+          const fromMonth = normalizeToMonthKey(String(r[1] || '').trim()) || String(r[1] || '').trim();
+          const toRaw = String(r[2] || '').trim();
+          const toMonth = toRaw ? (normalizeToMonthKey(toRaw) || toRaw) : '';
+          return {
+            id: r[11] ? String(r[11]).trim() : `irp-imp-${idx + 1}`,
+            name: String(r[0] || `Giai đoạn ${fromMonth}`).trim(),
+            fromMonth,
+            toMonth,
+            socialInsRateEmployee: parseNumCell(r[3], 8.0),
+            healthInsRateEmployee: parseNumCell(r[4], 1.5),
+            unemploymentInsRateEmployee: parseNumCell(r[5], 1.0),
+            socialInsRateEmployer: parseNumCell(r[6], 17.5),
+            healthInsRateEmployer: parseNumCell(r[7], 3.0),
+            unemploymentInsRateEmployer: parseNumCell(r[8], 1.0),
+            tradeUnionRateEmployer: parseNumCell(r[9], 2.0),
+            note: r[10] ? String(r[10]).trim() : ''
+          };
+        })
+        .filter(p => Boolean(p.fromMonth))
+        .sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+      result.settings.insuranceRatePeriods = periods;
+    }
+  } catch (err) {
+    console.warn('Lỗi đọc CauHinh_TyLeBHXH:', err);
+  }
+
+  // 5a-3. Đọc Cấu Hình Lương & Thuế Theo Từng Thời Điểm (CauHinh_LuongThue_ThoiDiem)
+  try {
+    const ptRows = await fetchValues('CauHinh_LuongThue_ThoiDiem!A1:H500');
+    if (ptRows.length >= 1) {
+      const otPeriods: OvertimeRatePeriod[] = [];
+      const famPeriods: FamilyDeductionPeriod[] = [];
+      const tbPeriods: TaxBracketPeriod[] = [];
+      const twPeriods: TaxWithholdingPeriod[] = [];
+      const tePeriods: TaxExemptionPeriod[] = [];
+
+      for (let i = 1; i < ptRows.length; i++) {
+        const r = ptRows[i];
+        if (!r || !r[0] || !r[2]) continue;
+        const kind = String(r[0] || '').trim();
+        const name = String(r[1] || '').trim();
+        const fromMonth = normalizeToMonthKey(String(r[2] || '').trim()) || String(r[2] || '').trim();
+        const toRaw = String(r[3] || '').trim();
+        const toMonth = toRaw ? (normalizeToMonthKey(toRaw) || toRaw) : '';
+        const note = r[6] ? String(r[6]).trim() : '';
+        const id = r[7] ? String(r[7]).trim() : `ptp-imp-${i}`;
+        let payload: any = {};
+        try {
+          if (r[5]) payload = JSON.parse(String(r[5]));
+        } catch (_) {
+          continue;
+        }
+        if (!fromMonth) continue;
+
+        if (kind === 'ot_rate') {
+          otPeriods.push({
+            id,
+            name,
+            fromMonth,
+            toMonth,
+            otWeekdayRate: Number(payload.otWeekdayRate ?? 1.5),
+            otWeekendRate: Number(payload.otWeekendRate ?? 2.0),
+            otHolidayRate: Number(payload.otHolidayRate ?? 3.0),
+            otNightBonusRate: Number(payload.otNightBonusRate ?? 0.3),
+            note
+          });
+        } else if (kind === 'family_deduction') {
+          famPeriods.push({
+            id,
+            name,
+            fromMonth,
+            toMonth,
+            personalDeduction: Number(payload.personalDeduction ?? 15500000),
+            dependentDeduction: Number(payload.dependentDeduction ?? 6200000),
+            monthlyMealFlatRate: Number(payload.monthlyMealFlatRate ?? 1200000),
+            note
+          });
+        } else if (kind === 'tax_bracket' && Array.isArray(payload.brackets)) {
+          tbPeriods.push({
+            id,
+            name,
+            fromMonth,
+            toMonth,
+            brackets: payload.brackets,
+            note
+          });
+        } else if (kind === 'tax_withholding') {
+          twPeriods.push({
+            id,
+            name,
+            fromMonth,
+            toMonth,
+            taxWithholdingRateResident: Number(payload.taxWithholdingRateResident ?? 10),
+            taxWithholdingThreshold: Number(payload.taxWithholdingThreshold ?? 5000000),
+            taxWithholdingRateNonResident: Number(payload.taxWithholdingRateNonResident ?? 20),
+            note
+          });
+        } else if (kind === 'tax_exemption' && payload.rules) {
+          tePeriods.push({
+            id,
+            name,
+            fromMonth,
+            toMonth,
+            rules: payload.rules,
+            note
+          });
+        }
+      }
+
+      const sortDesc = <T extends { fromMonth: string }>(arr: T[]) =>
+        arr.sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
+
+      result.settings.otRatePeriods = sortDesc(otPeriods);
+      result.settings.familyDeductionPeriods = sortDesc(famPeriods);
+      result.settings.taxBracketPeriods = sortDesc(tbPeriods);
+      result.settings.taxWithholdingPeriods = sortDesc(twPeriods);
+      result.settings.taxExemptionPeriods = sortDesc(tePeriods);
+    }
+  } catch (err) {
+    console.warn('Lỗi đọc CauHinh_LuongThue_ThoiDiem:', err);
+  }
+
   // 5b. Đọc Danh Mục Các Khoản Phụ Cấp (DanhMuc_PhuCap)
   try {
-    const catRows = await fetchValues('DanhMuc_PhuCap!A2:I200');
-    if (catRows.length > 0) {
+    const rawCatRows = await fetchValues('DanhMuc_PhuCap!A1:I500');
+    if (rawCatRows.length >= 1) {
+      const catFirst = rawCatRows[0].map(c => String(c || '').trim().toLowerCase());
+      const catHasHeader = catFirst.some(c => c.includes('mã phụ cấp') || c.includes('tên khoản phụ cấp') || c.includes('mức mặc định'));
+      const catRows = catHasHeader ? rawCatRows.slice(1) : rawCatRows;
       const catalog: AllowanceCatalogItem[] = catRows
-        .filter(r => r && (r[0] || r[1]))
+        .filter(r => r && (String(r[0] || '').trim() || String(r[1] || '').trim()))
         .map((r, idx) => ({
           id: r[8] ? String(r[8]).trim() : `alw-cat-imp-${idx + 1}`,
           code: String(r[0] || `PC-${idx + 1}`).trim().toUpperCase(),
@@ -2046,9 +2416,7 @@ export const importFullDataFromGoogleSheets = async (
           note: String(r[7] || '').trim()
         }))
         .filter(item => Boolean(item.name));
-      if (catalog.length > 0) {
-        result.settings.allowanceCatalog = catalog;
-      }
+      result.settings.allowanceCatalog = catalog;
     }
   } catch (err) {
     console.warn('Lỗi đọc DanhMuc_PhuCap:', err);
@@ -2074,8 +2442,9 @@ export const importFullDataFromGoogleSheets = async (
   const defaultPosId = result.settings.positions[0]?.id || 'pos-nv';
 
   // 6. Đọc danh sách nhân viên (DanhSach_NhanVien)
+  result.employees = [];
   try {
-    const rawEmpRows = await fetchValues('DanhSach_NhanVien!A1:AH500');
+    const rawEmpRows = await fetchValues('DanhSach_NhanVien!A1:AH2000');
     if (rawEmpRows.length > 0) {
       // Nhận diện dòng tiêu đề cột
       const firstRow = rawEmpRows[0].map(c => String(c || '').trim().toLowerCase());
@@ -2195,15 +2564,17 @@ export const importFullDataFromGoogleSheets = async (
         });
     }
   } catch (err) {
+    if (err instanceof Error && (err.message.includes('hết hạn') || err.message.includes('Mất kết nối'))) throw err;
     console.warn('Lỗi khi đọc danh sách nhân viên:', err);
   }
 
   // Tra cứu mã nhân viên sang ID nhân viên
+  const empIdSet = new Set(result.employees?.map(e => e.id) || []);
   const codeToEmpId = new Map(result.employees?.map(e => [e.employeeCode.toLowerCase(), e.id]) || []);
 
   // 6b. Đọc Quá Trình Làm Việc (QuaTrinh_LamViec)
   try {
-    const workHistRows = await fetchValues('QuaTrinh_LamViec!A2:P500');
+    const workHistRows = await fetchValues('QuaTrinh_LamViec!A2:P2000');
     if (workHistRows.length > 0 && result.employees) {
       const empHistMap = new Map<string, WorkHistoryItem[]>();
       workHistRows.forEach((r, idx) => {
@@ -2276,14 +2647,48 @@ export const importFullDataFromGoogleSheets = async (
   }
 
   // 7. Đọc Người Phụ Thuộc (NguoiPhuThuoc)
+  // Khởi tạo mảng rỗng mặc định: nếu sheet gốc chưa có người phụ thuộc thì KHÔNG giữ lại dữ liệu mẫu hay cache cũ
+  result.dependents = [];
+  const resolveEmpIdForDependent = (rawCol0: string): string => {
+    const raw = rawCol0.trim();
+    if (!raw) return '';
+    if (empIdSet.has(raw)) return raw;
+    const lower = raw.toLowerCase();
+    if (codeToEmpId.has(lower)) return codeToEmpId.get(lower)!;
+    // Định dạng xuất từ phần mềm: "MÃ_NV - Họ và Tên" (lưu ý MÃ_NV có thể chứa dấu "-")
+    const dashSpacedPart = raw.split(/\s+-\s+/)[0].trim().toLowerCase();
+    if (dashSpacedPart && codeToEmpId.has(dashSpacedPart)) {
+      return codeToEmpId.get(dashSpacedPart)!;
+    }
+    for (const [code, id] of codeToEmpId.entries()) {
+      if (lower === code || lower.startsWith(`${code} -`) || lower.startsWith(`${code}-`)) {
+        return id;
+      }
+    }
+    const firstDash = raw.split('-')[0].trim().toLowerCase();
+    if (firstDash && codeToEmpId.has(firstDash)) {
+      return codeToEmpId.get(firstDash)!;
+    }
+    return '';
+  };
+
   try {
-    const depRows = await fetchValues('NguoiPhuThuoc!A2:J500');
-    if (depRows.length > 0) {
+    const rawDepRows = await fetchValues('NguoiPhuThuoc!A1:J2000');
+    if (rawDepRows.length > 0) {
+      const firstDepNorm = rawDepRows[0].map(c => String(c || '').trim().toLowerCase());
+      const depHasHeader = firstDepNorm.some(
+        c =>
+          c.includes('mã nhân viên') ||
+          c.includes('họ tên người phụ thuộc') ||
+          c.includes('mối quan hệ') ||
+          c.includes('bắt đầu giảm trừ') ||
+          c.includes('id hệ thống')
+      );
+      const depRows = depHasHeader ? rawDepRows.slice(1) : rawDepRows;
       result.dependents = depRows
-        .filter(r => r && r[0] && r[1])
+        .filter(r => r && String(r[0] || '').trim() && String(r[1] || '').trim())
         .map((r, idx) => {
-          const empCodePart = String(r[0]).split('-')[0].trim().toLowerCase();
-          const empId = codeToEmpId.get(empCodePart) || result.employees?.[0]?.id || '';
+          const empId = resolveEmpIdForDependent(String(r[0] || ''));
           return {
             id: r[9] ? String(r[9]).trim() : `dep-imp-${idx + 1}`,
             employeeId: empId,
@@ -2299,12 +2704,13 @@ export const importFullDataFromGoogleSheets = async (
         });
     }
   } catch (err) {
+    if (err instanceof Error && (err.message.includes('hết hạn') || err.message.includes('Mất kết nối'))) throw err;
     console.warn('Lỗi đọc NguoiPhuThuoc:', err);
   }
 
   // 7b. Đọc Quá Trình Tính Giảm Trừ Người Phụ Thuộc (QuaTrinh_GiamTruNPT)
   try {
-    const depHistRows = await fetchValues('QuaTrinh_GiamTruNPT!A2:L1000');
+    const depHistRows = await fetchValues('QuaTrinh_GiamTruNPT!A2:L2000');
     if (depHistRows.length > 0 && result.dependents && result.dependents.length > 0) {
       const depHistMap = new Map<string, DependentDeductionPeriod[]>();
       depHistRows.forEach((r, idx) => {
@@ -2398,8 +2804,9 @@ export const importFullDataFromGoogleSheets = async (
   };
 
   // 8. Đọc Bảo Hiểm Xã Hội (BaoHiemXaHoi)
+  result.insurances = [];
   try {
-    const rawInsRows = await fetchValues('BaoHiemXaHoi!A1:Z500');
+    const rawInsRows = await fetchValues('BaoHiemXaHoi!A1:Z2000');
     if (rawInsRows.length > 0) {
       const firstRowNorm = rawInsRows[0].map(c => String(c || '').trim().toLowerCase());
       const hasHeader = firstRowNorm.some(
@@ -2420,10 +2827,12 @@ export const importFullDataFromGoogleSheets = async (
       const sysIdColIdx = findCol(['id hệ thống'], 19);
 
       result.insurances = insRows
-        .filter(r => r && r[0])
-        .map((r, idx) => {
-          const empCode = String(r[0]).trim().toLowerCase();
-          const empId = codeToEmpId.get(empCode) || result.employees?.[idx]?.id || '';
+        .filter(r => r && String(r[0] || '').trim())
+        .map((r, idx): InsuranceRecord | null => {
+          const rawCode = String(r[0]).trim();
+          const empCode = rawCode.toLowerCase();
+          const empId = codeToEmpId.get(empCode) || (empIdSet.has(rawCode) ? rawCode : '');
+          if (!empId) return null;
           const isPart = !String(r[4] || '').toLowerCase().includes('không');
           const insSalary = Number(String(r[5] || '0').replace(/[^\d.-]/g, '')) || 0;
           const startDate = normalizeInsuranceStartMonth(r[startDateColIdx]);
@@ -2452,15 +2861,17 @@ export const importFullDataFromGoogleSheets = async (
             customUnempRate,
             note: String(r[noteColIdx] || '').trim()
           };
-        });
+        })
+        .filter((item): item is InsuranceRecord => item !== null);
     }
   } catch (err) {
+    if (err instanceof Error && (err.message.includes('hết hạn') || err.message.includes('Mất kết nối'))) throw err;
     console.warn('Lỗi đọc BaoHiemXaHoi:', err);
   }
 
   // 8b. Đọc Quá Trình Tham Gia BHXH (QuaTrinh_BHXH)
   try {
-    const insHistRows = await fetchValues('QuaTrinh_BHXH!A2:J500');
+    const insHistRows = await fetchValues('QuaTrinh_BHXH!A2:J2000');
     if (insHistRows.length > 0 && result.insurances) {
       const insHistMap = new Map<string, InsuranceSalaryHistory[]>();
       insHistRows.forEach((r, idx) => {
@@ -2512,6 +2923,7 @@ export const importFullDataFromGoogleSheets = async (
   }
 
   // 9. Đọc Đăng Ký Ăn Ca (DangKy_AnCa)
+  result.mealRegistrations = [];
   try {
     const rawMealRows = await fetchValues('DangKy_AnCa!A1:O2000');
     if (rawMealRows.length > 0) {
@@ -2590,6 +3002,7 @@ export const importFullDataFromGoogleSheets = async (
   }
 
   // 10. Đọc Phụ Cấp Đặc Thù (PhuCap_DacThu)
+  result.specialAllowances = [];
   try {
     const allowRows = await fetchValues('PhuCap_DacThu!A2:I2000');
     if (allowRows.length > 0) {
@@ -2618,6 +3031,7 @@ export const importFullDataFromGoogleSheets = async (
   }
 
   // 11. Đọc Bảng Chấm Công (Bang_ChamCong)
+  result.timekeepings = [];
   try {
     const rawTkRows = await fetchValues('Bang_ChamCong!A1:AT2000');
     if (rawTkRows.length > 0) {
@@ -2707,8 +3121,9 @@ export const importFullDataFromGoogleSheets = async (
   }
 
   // 12. Đọc Bảng Thanh Toán Lương (Bang_ThanhToanLuong)
+  result.payrolls = [];
   try {
-    const prRows = await fetchValues('Bang_ThanhToanLuong!A2:AG500');
+    const prRows = await fetchValues('Bang_ThanhToanLuong!A2:AG2000');
     if (prRows.length > 0) {
       result.payrolls = prRows
         .filter(r => r && r[0])
@@ -2765,8 +3180,9 @@ export const importFullDataFromGoogleSheets = async (
   }
 
   // 13. Đọc Tài Khoản Người Dùng (TaiKhoan_NguoiDung)
+  result.users = [];
   try {
-    const userRows = await fetchValues('TaiKhoan_NguoiDung!A2:I200');
+    const userRows = await fetchValues('TaiKhoan_NguoiDung!A2:I500');
     if (userRows.length > 0) {
       result.users = userRows
         .filter(r => r && r[0])
@@ -2900,6 +3316,50 @@ export const mergeTwoWayPayrollData = (
       remoteData.settings.allowanceCatalog,
       c => c.id || c.code.toLowerCase(),
       c => c.id
+    ).merged;
+    mergedSettings.monthlyStandardConfigs = {
+      ...(remoteData.settings.monthlyStandardConfigs || {}),
+      ...(localData.settings.monthlyStandardConfigs || {})
+    };
+    mergedSettings.monthlyPolicyConfigs = {
+      ...(remoteData.settings.monthlyPolicyConfigs || {}),
+      ...(localData.settings.monthlyPolicyConfigs || {})
+    };
+    mergedSettings.insuranceRatePeriods = mergeByKey(
+      localData.settings.insuranceRatePeriods || [],
+      remoteData.settings.insuranceRatePeriods,
+      p => p.id,
+      p => p.id
+    ).merged;
+    mergedSettings.otRatePeriods = mergeByKey(
+      localData.settings.otRatePeriods || [],
+      remoteData.settings.otRatePeriods,
+      p => p.id,
+      p => p.id
+    ).merged;
+    mergedSettings.familyDeductionPeriods = mergeByKey(
+      localData.settings.familyDeductionPeriods || [],
+      remoteData.settings.familyDeductionPeriods,
+      p => p.id,
+      p => p.id
+    ).merged;
+    mergedSettings.taxBracketPeriods = mergeByKey(
+      localData.settings.taxBracketPeriods || [],
+      remoteData.settings.taxBracketPeriods,
+      p => p.id,
+      p => p.id
+    ).merged;
+    mergedSettings.taxWithholdingPeriods = mergeByKey(
+      localData.settings.taxWithholdingPeriods || [],
+      remoteData.settings.taxWithholdingPeriods,
+      p => p.id,
+      p => p.id
+    ).merged;
+    mergedSettings.taxExemptionPeriods = mergeByKey(
+      localData.settings.taxExemptionPeriods || [],
+      remoteData.settings.taxExemptionPeriods,
+      p => p.id,
+      p => p.id
     ).merged;
   }
 

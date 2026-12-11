@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Printer, X, CalendarCheck, Clock, Utensils, Download } from 'lucide-react';
 import { Employee, TimekeepingRecord, SystemSettings, MealRegistration } from '../types';
-import { isEmployeeActiveInMonth } from '../utils/payrollCalculator';
+import { isEmployeeActiveInMonth, getStandardWorkDaysForMonth } from '../utils/payrollCalculator';
 import { exportTimekeepingToExcel, exportOvertimeLogsToExcel, exportMealAttendanceToExcel } from '../utils/excelHelper';
 
 interface PrintTimekeepingModalProps {
@@ -40,6 +40,7 @@ export const PrintTimekeepingModal: React.FC<PrintTimekeepingModalProps> = ({
   const year = customYear ?? settings.currentYear;
   const month = customMonth ?? settings.currentMonth;
   const monthKey = `${year}-${String(month).padStart(2, '0')}`;
+  const effectiveStandardDays = getStandardWorkDaysForMonth(settings, year, month);
   const daysInMonth = new Date(year, month, 0).getDate();
   const daysArray = Array.from({ length: daysInMonth }, (_, i) => i + 1);
 
@@ -271,7 +272,7 @@ export const PrintTimekeepingModal: React.FC<PrintTimekeepingModalProps> = ({
               <div className="text-right">
                 <div className="text-xs font-semibold text-slate-800">Kỳ theo dõi: Tháng {month}/{year}</div>
                 <div className="text-[10px] text-emerald-700 font-bold mt-0.5">
-                  Ngày công chuẩn: {settings.standardWorkDays} công / tháng
+                  Ngày công chuẩn: {effectiveStandardDays} công / tháng
                 </div>
               </div>
             </div>
@@ -419,7 +420,7 @@ export const PrintTimekeepingModal: React.FC<PrintTimekeepingModalProps> = ({
                           TỔNG CỘNG ({activeEmployees.length} Nhân Sự)
                         </td>
                         <td colSpan={daysInMonth} className="border border-slate-400 p-1 text-slate-600 text-left pl-2">
-                          Ngày công chuẩn: {settings.standardWorkDays} ngày
+                          Ngày công chuẩn: {effectiveStandardDays} ngày
                         </td>
                         <td className="border border-slate-400 p-1 bg-emerald-100 font-black">{grandTotalWorkDays.toFixed(1)}</td>
                         <td className="border border-slate-400 p-1">{grandTotalPaidLeave.toFixed(1)}</td>

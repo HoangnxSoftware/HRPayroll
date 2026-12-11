@@ -21,7 +21,7 @@ import {
   TimekeepingRecord,
   Dependent 
 } from '../types';
-import { formatVND, formatNumber } from '../utils/payrollCalculator';
+import { formatVND, formatNumber, getStandardWorkDaysForMonth } from '../utils/payrollCalculator';
 
 interface DashboardViewProps {
   employees: Employee[];
@@ -203,7 +203,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="space-y-2 text-xs">
             <div className="flex justify-between p-2 bg-slate-50 rounded-lg">
               <span className="text-slate-600">Ngày công chuẩn tháng:</span>
-              <span className="font-bold text-slate-900">{settings.standardWorkDays} ngày</span>
+              <span className="font-bold text-slate-900">{getStandardWorkDaysForMonth(settings, settings.currentYear, settings.currentMonth)} ngày</span>
             </div>
             <div className="flex justify-between p-2 bg-slate-50 rounded-lg">
               <span className="text-slate-600">Tổng giờ làm thêm (OT):</span>

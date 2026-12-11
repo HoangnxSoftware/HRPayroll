@@ -44,6 +44,7 @@ import {
   formatNumber,
   getAvailableYears,
   getEffectiveDependentDeductionForMonth,
+  getFamilyDeductionsForMonth,
   countMonthsInPeriod,
   normalizeToMonthKey,
   syncDependentSummaryFromHistory
@@ -82,7 +83,9 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
   const currentWorkingYear = settings?.currentYear || new Date().getFullYear();
   const currentWorkingMonth = settings?.currentMonth || (new Date().getMonth() + 1);
   const currentWorkingMonthKey = `${currentWorkingYear}-${String(currentWorkingMonth).padStart(2, '0')}`;
-  const defaultDeduction = settings?.dependentDeduction || 6200000;
+  const defaultDeduction = settings
+    ? getFamilyDeductionsForMonth(settings, currentWorkingYear, currentWorkingMonth).dependentDeduction
+    : 6200000;
 
   // State cho Tab 1: Danh sách NPT
   const [searchTerm, setSearchTerm] = useState('');

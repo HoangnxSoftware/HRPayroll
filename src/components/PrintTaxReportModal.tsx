@@ -1,7 +1,14 @@
 import React from 'react';
 import { Printer, X, Receipt, ShieldCheck, CheckCircle2, Info, Download } from 'lucide-react';
 import { Employee, PayrollRecord, SystemSettings } from '../types';
-import { formatVND, calculateTaxBreakdown } from '../utils/payrollCalculator';
+import {
+  formatVND,
+  calculateTaxBreakdown,
+  getTaxBracketsForMonth,
+  getTaxExemptionRulesForMonth,
+  getFamilyDeductionsForMonth,
+  getInsuranceRatesForMonth
+} from '../utils/payrollCalculator';
 import * as XLSX from 'xlsx';
 
 interface PrintTaxReportModalProps {
@@ -23,6 +30,12 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
 }) => {
   if (!isOpen) return null;
 
+  const parsedMonthNum = parseInt(String(month).replace(/\D/g, ''), 10) || settings.currentMonth;
+  const effBrackets = getTaxBracketsForMonth(settings, settings.currentYear, parsedMonthNum).brackets;
+  const effExRules = getTaxExemptionRulesForMonth(settings, settings.currentYear, parsedMonthNum).rules;
+  const effFamilyDed = getFamilyDeductionsForMonth(settings, settings.currentYear, parsedMonthNum);
+  const effInsRates = getInsuranceRatesForMonth(settings, settings.currentYear, parsedMonthNum);
+
   const empMap = new Map(employees.map(e => [e.id, e]));
   const depMap = new Map(settings.departments.map(d => [d.id, d.name]));
   const posMap = new Map(settings.positions.map(p => [p.id, p.name]));
@@ -34,7 +47,7 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
   const totalTaxableIncome = payrolls.reduce((sum, p) => sum + p.taxableIncome, 0);
 
   const totalOtTaxExempt = payrolls.reduce((sum, p) => sum + p.otPayTaxExempt, 0);
-  const mealCap = settings.taxExemptionRules?.mealExemptMonthlyCap ?? settings.monthlyMealFlatRate ?? 1200000;
+  const mealCap = effExRules?.mealExemptMonthlyCap ?? effFamilyDed.monthlyMealFlatRate ?? 1200000;
   const totalMealExempt = payrolls.reduce((sum, p) => sum + (p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap)), 0);
   const totalExemptAllowances = payrolls.reduce((sum, p) => sum + p.taxExemptAllowances, 0);
   const totalTaxExemptIncome = payrolls.reduce((sum, p) => sum + (p.otPayTaxExempt + p.taxExemptAllowances + (p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap))), 0);
@@ -100,10 +113,9 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
       ],
       ...payrolls.map((p, idx) => {
         const emp = empMap.get(p.employeeId);
-        const mealCap = settings.taxExemptionRules?.mealExemptMonthlyCap ?? settings.monthlyMealFlatRate ?? 1200000;
         const mealExempt = p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap);
         const exempt = p.otPayTaxExempt + p.taxExemptAllowances + mealExempt;
-        const breakdown = calculateTaxBreakdown(p.assessableIncome, settings.taxBrackets);
+        const breakdown = calculateTaxBreakdown(p.assessableIncome, effBrackets);
         return [
           idx + 1,
           emp?.employeeCode || '',
@@ -141,8 +153,7 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
         totalTaxableIncome,
         payrolls.reduce((s, p) => s + p.otPayTaxExempt, 0),
         payrolls.reduce((s, p) => {
-          const cap = settings.taxExemptionRules?.mealExemptMonthlyCap ?? settings.monthlyMealFlatRate ?? 1200000;
-          return s + (p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, cap));
+          return s + (p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap));
         }, 0),
         payrolls.reduce((s, p) => s + p.taxExemptAllowances, 0),
         totalTaxExemptIncome,
@@ -399,10 +410,9 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
                 <tbody>
                   {payrolls.map((p, idx) => {
                     const emp = empMap.get(p.employeeId);
-                    const mealCap = settings.taxExemptionRules?.mealExemptMonthlyCap ?? settings.monthlyMealFlatRate ?? 1200000;
                     const mealExempt = p.mealTaxExempt !== undefined ? p.mealTaxExempt : Math.min(p.mealAllowance || 0, mealCap);
                     const exempt = p.otPayTaxExempt + p.taxExemptAllowances + mealExempt;
-                    const breakdown = calculateTaxBreakdown(p.assessableIncome, settings.taxBrackets);
+                    const breakdown = calculateTaxBreakdown(p.assessableIncome, effBrackets);
 
                     return (
                       <tr key={p.id} className="hover:bg-slate-50">
@@ -525,7 +535,7 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
 
             {/* Legal References & Tax Explanations */}
             {(() => {
-              const exRules = settings.taxExemptionRules;
+              const exRules = effExRules;
               const otDesc = exRules?.otExemptMode === 'fully_exempt'
                 ? 'Toàn bộ tiền làm thêm giờ (100%) được miễn thuế theo chính sách ưu đãi'
                 : exRules?.otExemptMode === 'fully_taxable'
@@ -538,7 +548,7 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
                 ? 'Miễn thuế toàn bộ tiền ăn ca chi bằng tiền'
                 : exRules?.mealExemptMode === 'fully_taxable'
                 ? 'Tính thuế toàn bộ tiền ăn ca chi bằng tiền'
-                : `Tiền ăn ca chi bằng tiền mặt được miễn thuế tối đa ${formatVND(exRules?.mealExemptMonthlyCap || settings.monthlyMealFlatRate || 1200000)}/tháng (phần vượt mức tính vào thu nhập chịu thuế)`;
+                : `Tiền ăn ca chi bằng tiền mặt được miễn thuế tối đa ${formatVND(exRules?.mealExemptMonthlyCap || effFamilyDed.monthlyMealFlatRate || 1200000)}/tháng (phần vượt mức tính vào thu nhập chịu thuế)`;
 
               const uniformDesc = exRules?.uniformExemptMode === 'fully_exempt'
                 ? 'Miễn thuế toàn bộ phụ cấp trang phục'
@@ -564,7 +574,7 @@ export const PrintTaxReportModal: React.FC<PrintTaxReportModalProps> = ({
                     <strong>2. Khoản miễn thuế / không chịu thuế:</strong> {otDesc}; {mealDesc}; {uniformDesc}; phụ cấp điện thoại, xăng xe công tác phí khoán chi theo quy chế nội bộ.
                   </p>
                   <p>
-                    <strong>3. Các khoản giảm trừ:</strong> Bản thân người nộp thuế: {formatVND(settings.personalDeduction || 15500000)}/tháng; Giảm trừ mỗi người phụ thuộc: {formatVND(settings.dependentDeduction || 6200000)}/tháng; Các khoản bảo hiểm bắt buộc trích nộp từ lương NLĐ ({((settings.socialInsRateEmployee || 8) + (settings.healthInsRateEmployee || 1.5) + (settings.unemploymentInsRateEmployee || 1)).toFixed(1).replace(/\.0$/, '')}%); Các khoản giảm trừ khác (đóng góp từ thiện, nhân đạo, khuyến học, quỹ hưu trí tự nguyện theo quy định pháp luật).
+                    <strong>3. Các khoản giảm trừ:</strong> Bản thân người nộp thuế: {formatVND(effFamilyDed.personalDeduction)}/tháng; Giảm trừ mỗi người phụ thuộc: {formatVND(effFamilyDed.dependentDeduction)}/tháng; Các khoản bảo hiểm bắt buộc trích nộp từ lương NLĐ ({effInsRates.totalEmpRate}%); Các khoản giảm trừ khác (đóng góp từ thiện, nhân đạo, khuyến học, quỹ hưu trí tự nguyện theo quy định pháp luật).
                   </p>
                 </div>
               );

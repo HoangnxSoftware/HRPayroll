@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   X, 
   Plus, 
@@ -9,7 +9,8 @@ import {
   Calculator, 
   Layers, 
   TrendingUp,
-  AlertCircle
+  AlertCircle,
+  Calendar
 } from 'lucide-react';
 import { TaxBracket, SystemSettings, PayrollRecord } from '../types';
 import { 
@@ -21,12 +22,24 @@ import {
   calculatePersonalIncomeTax 
 } from '../utils/payrollCalculator';
 
+export interface TaxBracketPeriodEditPayload {
+  id: string | null;
+  fromMonth: string;
+  toMonth: string;
+  isOngoing: boolean;
+  name: string;
+  note: string;
+  brackets: TaxBracket[];
+}
+
 interface EditTaxBracketsModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: SystemSettings;
   payrolls: PayrollRecord[];
   onSave: (updatedBrackets: TaxBracket[]) => void;
+  periodConfig?: TaxBracketPeriodEditPayload | null;
+  onSavePeriod?: (period: Omit<TaxBracketPeriodEditPayload, 'isOngoing'>) => void;
 }
 
 export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
@@ -34,24 +47,58 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
   onClose,
   settings,
   payrolls,
-  onSave
+  onSave,
+  periodConfig,
+  onSavePeriod
 }) => {
-  // Clone existing brackets or use default (5 brackets)
-  const [brackets, setBrackets] = useState<TaxBracket[]>(() => {
-    const existing = settings.taxBrackets;
-    if (existing && existing.length > 0) {
-      return JSON.parse(JSON.stringify(existing));
-    }
-    return JSON.parse(JSON.stringify(DEFAULT_TAX_BRACKETS));
-  });
+  const getInitialBrackets = (): TaxBracket[] => {
+    const source = periodConfig?.brackets?.length
+      ? periodConfig.brackets
+      : (settings.taxBrackets && settings.taxBrackets.length > 0 ? settings.taxBrackets : DEFAULT_TAX_BRACKETS);
+    return JSON.parse(JSON.stringify(source));
+  };
 
-  const [testIncome, setTestIncome] = useState<number>(25000000); // 25 million VND for test calculator
+  const [brackets, setBrackets] = useState<TaxBracket[]>(getInitialBrackets);
+  const [testIncome, setTestIncome] = useState<number>(25000000);
   const [activePreset, setActivePreset] = useState<'current_5' | 'legacy_7' | 'custom'>(() => {
-    const existing = settings.taxBrackets;
-    if (existing?.length === 5) return 'current_5';
-    if (existing?.length === 7) return 'legacy_7';
+    const source = periodConfig?.brackets || settings.taxBrackets;
+    if (source?.length === 5) return 'current_5';
+    if (source?.length === 7) return 'legacy_7';
     return 'current_5';
   });
+
+  const [periodMeta, setPeriodMeta] = useState<{
+    id: string | null;
+    fromMonth: string;
+    toMonth: string;
+    isOngoing: boolean;
+    name: string;
+    note: string;
+  }>({
+    id: periodConfig?.id ?? null,
+    fromMonth: periodConfig?.fromMonth || `${settings.currentYear || 2026}-01`,
+    toMonth: periodConfig?.toMonth || '',
+    isOngoing: periodConfig ? periodConfig.isOngoing : true,
+    name: periodConfig?.name || '',
+    note: periodConfig?.note || ''
+  });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const nextBrackets = getInitialBrackets();
+    setBrackets(nextBrackets);
+    setActivePreset(nextBrackets.length === 5 ? 'current_5' : nextBrackets.length === 7 ? 'legacy_7' : 'custom');
+    if (periodConfig) {
+      setPeriodMeta({
+        id: periodConfig.id ?? null,
+        fromMonth: periodConfig.fromMonth || `${settings.currentYear || 2026}-01`,
+        toMonth: periodConfig.toMonth || '',
+        isOngoing: periodConfig.isOngoing,
+        name: periodConfig.name || '',
+        note: periodConfig.note || ''
+      });
+    }
+  }, [isOpen, periodConfig, settings.taxBrackets, settings.currentYear]);
 
   // Handle row changes
   const handleUpdateBracket = (index: number, field: keyof TaxBracket, value: any) => {
@@ -185,6 +232,27 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
       alert(`Không thể lưu cấu hình:\n${validationError}`);
       return;
     }
+    if (periodConfig && onSavePeriod) {
+      if (!periodMeta.fromMonth) {
+        alert('Vui lòng chọn tháng bắt đầu áp dụng');
+        return;
+      }
+      const toMonthVal = periodMeta.isOngoing ? '' : periodMeta.toMonth;
+      if (toMonthVal && toMonthVal < periodMeta.fromMonth) {
+        alert('Tháng kết thúc phải lớn hơn hoặc bằng tháng bắt đầu áp dụng');
+        return;
+      }
+      onSavePeriod({
+        id: periodMeta.id,
+        fromMonth: periodMeta.fromMonth,
+        toMonth: toMonthVal,
+        name: periodMeta.name.trim() || `Biểu thuế ${brackets.length} bậc từ ${periodMeta.fromMonth}`,
+        note: periodMeta.note.trim(),
+        brackets
+      });
+      onClose();
+      return;
+    }
     onSave(brackets);
     onClose();
   };
@@ -218,6 +286,64 @@ export const EditTaxBracketsModal: React.FC<EditTaxBracketsModalProps> = ({
 
         {/* Content Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {periodConfig && (
+            <div className="p-4 bg-indigo-50/70 border border-indigo-200 rounded-xl space-y-3 text-xs">
+              <div className="font-bold text-indigo-950 flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-indigo-600" />
+                <span>Thời Gian Áp Dụng Biểu Thuế Lũy Tiến Theo Từng Thời Điểm</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Tên Giai Đoạn / Căn Cứ *</label>
+                  <input
+                    type="text"
+                    value={periodMeta.name}
+                    onChange={e => setPeriodMeta(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder="Ví dụ: Biểu 5 bậc theo Luật mới..."
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Từ Tháng (Bắt đầu) *</label>
+                  <input
+                    type="month"
+                    value={periodMeta.fromMonth}
+                    onChange={e => setPeriodMeta(prev => ({ ...prev, fromMonth: e.target.value }))}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono bg-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Đến Tháng (Kết thúc)</label>
+                  <input
+                    type="month"
+                    disabled={periodMeta.isOngoing}
+                    value={periodMeta.toMonth}
+                    onChange={e => setPeriodMeta(prev => ({ ...prev, toMonth: e.target.value }))}
+                    className={`w-full px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-xs ${periodMeta.isOngoing ? 'bg-slate-100 text-slate-400' : 'bg-white'}`}
+                  />
+                  <label className="flex items-center gap-1.5 text-[11px] text-slate-700 mt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={periodMeta.isOngoing}
+                      onChange={e => setPeriodMeta(prev => ({ ...prev, isOngoing: e.target.checked }))}
+                      className="rounded text-indigo-600"
+                    />
+                    <span className="font-semibold text-indigo-900">Đang áp dụng đến nay</span>
+                  </label>
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Ghi Chú</label>
+                <input
+                  type="text"
+                  value={periodMeta.note}
+                  onChange={e => setPeriodMeta(prev => ({ ...prev, note: e.target.value }))}
+                  placeholder="Văn bản / Nghị quyết căn cứ áp dụng..."
+                  className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                />
+              </div>
+            </div>
+          )}
           
           {/* Preset Buttons & Actions Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-slate-50 border border-slate-200 rounded-xl">

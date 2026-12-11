@@ -44,7 +44,7 @@ import {
   MealRegistration
 } from '../types';
 import { exportTimekeepingToExcel, exportMealAttendanceToExcel, exportOvertimeLogsToExcel } from '../utils/excelHelper';
-import { recalculateTimekeepingSummary, isEmployeeActiveInMonth, isMonthTimekept, getAvailableYears, getEffectiveWorkRecordForMonth } from '../utils/payrollCalculator';
+import { recalculateTimekeepingSummary, isEmployeeActiveInMonth, isMonthTimekept, getAvailableYears, getEffectiveWorkRecordForMonth, getStandardWorkDaysForMonth } from '../utils/payrollCalculator';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintTimekeepingModal } from '../components/PrintTimekeepingModal';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -1141,7 +1141,7 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
                   </button>
                 )}
                 <span className="text-xs text-slate-400">
-                  • Chuẩn: <strong>{settings.monthlyStandardConfigs?.[monthKey] || settings.standardWorkDays} ngày</strong>
+                  • Chuẩn: <strong>{getStandardWorkDaysForMonth(settings, year, month)} ngày</strong>
                 </span>
                 <span className="text-xs text-slate-400">
                   • Nhân sự đi làm: <strong>{filteredEmployees.length} người</strong>
@@ -1264,7 +1264,7 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
               Bảng Chấm Công, Ca Làm Việc & Làm Thêm Giờ (OT)
             </h2>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-              Tháng {month}/{year} • Chuẩn: {settings.monthlyStandardConfigs?.[monthKey] || settings.standardWorkDays} ngày
+              Tháng {month}/{year} • Chuẩn: {getStandardWorkDaysForMonth(settings, year, month)} ngày
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-1">

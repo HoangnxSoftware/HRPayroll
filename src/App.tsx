@@ -577,13 +577,13 @@ function PayrollAppContent() {
     spreadsheetInfo?: { id: string; name?: string | null; modifiedTime?: string | null }
   ) => {
     runWithoutDirtyMark(() => {
-      if (imported.settings) setSettings(sanitizeSettings(imported.settings));
-      if (imported.employees) setEmployees(sanitizeEmployees(imported.employees));
-      if (imported.dependents) setDependents(sanitizeDependents(imported.dependents));
-      if (imported.insurances) setInsurances(sanitizeInsurances(imported.insurances));
-      if (imported.mealRegistrations) setMealRegistrations(sanitizeMealRegistrations(imported.mealRegistrations));
-      if (imported.specialAllowances) setSpecialAllowances(sanitizeSpecialAllowances(imported.specialAllowances));
-      if (imported.timekeepings) setTimekeepings(sanitizeTimekeepings(imported.timekeepings));
+      if (imported.settings !== undefined) setSettings(sanitizeSettings(imported.settings));
+      if (imported.employees !== undefined) setEmployees(sanitizeEmployees(imported.employees));
+      if (imported.dependents !== undefined) setDependents(sanitizeDependents(imported.dependents));
+      if (imported.insurances !== undefined) setInsurances(sanitizeInsurances(imported.insurances));
+      if (imported.mealRegistrations !== undefined) setMealRegistrations(sanitizeMealRegistrations(imported.mealRegistrations));
+      if (imported.specialAllowances !== undefined) setSpecialAllowances(sanitizeSpecialAllowances(imported.specialAllowances));
+      if (imported.timekeepings !== undefined) setTimekeepings(sanitizeTimekeepings(imported.timekeepings));
       if (imported.users && imported.users.length > 0) {
         syncOfficialUsersFromSheet(imported.users);
       }
@@ -656,23 +656,46 @@ function PayrollAppContent() {
     spreadsheetName?: string
   ): Promise<boolean> => {
     const cleanId = extractSpreadsheetId(spreadsheetId);
+    markSpreadsheetHydrated(null, false);
     setHydrationStatus('loading');
+    setHydratedSpreadsheetId(null);
     setHydrationError(null);
+    setSyncState(prev => ({
+      ...prev,
+      isDataLoaded: false,
+      loadedSpreadsheetId: null
+    }));
     deletedIdsRef.current.clear();
 
     try {
       const fullData = await importFullDataFromGoogleSheets(cleanId);
       if (fullData) {
+        const nextSettings = sanitizeSettings(fullData.settings);
+        try {
+          if (nextSettings.address && nextSettings.address.trim()) {
+            localStorage.setItem('payroll_company_address', nextSettings.address.trim());
+          } else {
+            localStorage.removeItem('payroll_company_address');
+          }
+          if (nextSettings.phoneNumber && nextSettings.phoneNumber.trim() && nextSettings.phoneNumber !== 'capped' && nextSettings.phoneNumber !== 'fully_exempt') {
+            localStorage.setItem('payroll_company_phone', nextSettings.phoneNumber.trim());
+          } else {
+            localStorage.removeItem('payroll_company_phone');
+          }
+        } catch (_) {}
+
         runWithoutDirtyMark(() => {
-          if (fullData.settings) setSettings(sanitizeSettings(fullData.settings));
-          if (fullData.employees) setEmployees(sanitizeEmployees(fullData.employees));
-          if (fullData.dependents) setDependents(sanitizeDependents(fullData.dependents));
-          if (fullData.insurances) setInsurances(sanitizeInsurances(fullData.insurances));
-          if (fullData.mealRegistrations) setMealRegistrations(sanitizeMealRegistrations(fullData.mealRegistrations));
-          if (fullData.specialAllowances) setSpecialAllowances(sanitizeSpecialAllowances(fullData.specialAllowances));
-          if (fullData.timekeepings) setTimekeepings(sanitizeTimekeepings(fullData.timekeepings));
+          setSettings(nextSettings);
+          setEmployees(sanitizeEmployees(fullData.employees ?? []));
+          setDependents(sanitizeDependents(fullData.dependents ?? []));
+          setInsurances(sanitizeInsurances(fullData.insurances ?? []));
+          setMealRegistrations(sanitizeMealRegistrations(fullData.mealRegistrations ?? []));
+          setSpecialAllowances(sanitizeSpecialAllowances(fullData.specialAllowances ?? []));
+          setTimekeepings(sanitizeTimekeepings(fullData.timekeepings ?? []));
           if (fullData.users && fullData.users.length > 0) {
             syncOfficialUsersFromSheet(fullData.users);
+          } else {
+            resetOfficialUsersForNewDatabase();
           }
         });
 
@@ -725,7 +748,7 @@ function PayrollAppContent() {
       }));
       return false;
     }
-  }, [runWithoutDirtyMark, syncOfficialUsersFromSheet]);
+  }, [runWithoutDirtyMark, syncOfficialUsersFromSheet, resetOfficialUsersForNewDatabase]);
 
   const hasAutoLoadedOnStartupRef = useRef(false);
   useEffect(() => {
