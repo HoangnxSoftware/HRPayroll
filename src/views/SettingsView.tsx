@@ -59,7 +59,13 @@ import {
   DEFAULT_TAX_BRACKETS,
   DEFAULT_TAX_EXEMPTION_RULES,
   getAvailableYears,
-  normalizeToMonthKey
+  normalizeToMonthKey,
+  getInsuranceRatesForMonth,
+  getOvertimeRatesForMonth,
+  getFamilyDeductionsForMonth,
+  getTaxBracketsForMonth,
+  getTaxWithholdingForMonth,
+  getTaxExemptionRulesForMonth
 } from '../utils/payrollCalculator';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { EditTaxBracketsModal, TaxBracketPeriodEditPayload } from '../components/EditTaxBracketsModal';
@@ -146,6 +152,64 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   // Kiểm tra thông tin pháp nhân đơn vị (Tên đơn vị/Doanh nghiệp và mã số thuế) so với Google Sheets
   const legalMismatch = checkLegalInfoMismatch(formData, sheetLegalInfo);
+
+  // Giá trị hiện hành theo Tháng/Năm làm việc hiện tại (lấy từ Cấu hình theo từng thời điểm Từ Tháng -> Đến Tháng)
+  const effectiveOtRates = useMemo(
+    () => getOvertimeRatesForMonth(formData, formData.currentYear, formData.currentMonth),
+    [formData]
+  );
+  const effectiveFamilyDeductions = useMemo(
+    () => getFamilyDeductionsForMonth(formData, formData.currentYear, formData.currentMonth),
+    [formData]
+  );
+  const effectiveTaxBrackets = useMemo(
+    () => getTaxBracketsForMonth(formData, formData.currentYear, formData.currentMonth),
+    [formData]
+  );
+  const effectiveTaxWithholding = useMemo(
+    () => getTaxWithholdingForMonth(formData, formData.currentYear, formData.currentMonth),
+    [formData]
+  );
+  const effectiveTaxExemption = useMemo(
+    () => getTaxExemptionRulesForMonth(formData, formData.currentYear, formData.currentMonth),
+    [formData]
+  );
+  const effectiveInsuranceRates = useMemo(
+    () => getInsuranceRatesForMonth(formData, formData.currentYear, formData.currentMonth),
+    [formData]
+  );
+
+  // Đồng bộ các thông số hiện hành vào các trường cấp cao của SystemSettings để đồng bộ Google Sheets & báo cáo
+  const syncEffectivePeriodsToSettings = (s: SystemSettings): SystemSettings => {
+    const ot = getOvertimeRatesForMonth(s, s.currentYear, s.currentMonth);
+    const fam = getFamilyDeductionsForMonth(s, s.currentYear, s.currentMonth);
+    const tb = getTaxBracketsForMonth(s, s.currentYear, s.currentMonth);
+    const tw = getTaxWithholdingForMonth(s, s.currentYear, s.currentMonth);
+    const te = getTaxExemptionRulesForMonth(s, s.currentYear, s.currentMonth);
+    const ins = getInsuranceRatesForMonth(s, s.currentYear, s.currentMonth);
+    return {
+      ...s,
+      otWeekdayRate: ot.otWeekdayRate,
+      otWeekendRate: ot.otWeekendRate,
+      otHolidayRate: ot.otHolidayRate,
+      otNightBonusRate: ot.otNightBonusRate,
+      personalDeduction: fam.personalDeduction,
+      dependentDeduction: fam.dependentDeduction,
+      monthlyMealFlatRate: fam.monthlyMealFlatRate,
+      taxBrackets: tb.brackets,
+      taxWithholdingRateResident: tw.taxWithholdingRateResident,
+      taxWithholdingThreshold: tw.taxWithholdingThreshold,
+      taxWithholdingRateNonResident: tw.taxWithholdingRateNonResident,
+      taxExemptionRules: te.rules,
+      socialInsRateEmployee: ins.socialInsRateEmployee,
+      healthInsRateEmployee: ins.healthInsRateEmployee,
+      unemploymentInsRateEmployee: ins.unemploymentInsRateEmployee,
+      socialInsRateEmployer: ins.socialInsRateEmployer,
+      healthInsRateEmployer: ins.healthInsRateEmployer,
+      unemploymentInsRateEmployer: ins.unemploymentInsRateEmployer,
+      tradeUnionRateEmployer: ins.tradeUnionRateEmployer
+    };
+  };
 
 
   // Modals / new items
@@ -759,13 +823,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       toMonth: '',
       isOngoing: true,
       name: `Quy định mới áp dụng từ năm ${formData.currentYear || 2026}`,
-      socialInsRateEmployee: formData.socialInsRateEmployee ?? 8.0,
-      healthInsRateEmployee: formData.healthInsRateEmployee ?? 1.5,
-      unemploymentInsRateEmployee: formData.unemploymentInsRateEmployee ?? 1.0,
-      socialInsRateEmployer: formData.socialInsRateEmployer ?? 17.5,
-      healthInsRateEmployer: formData.healthInsRateEmployer ?? 3.0,
-      unemploymentInsRateEmployer: formData.unemploymentInsRateEmployer ?? 1.0,
-      tradeUnionRateEmployer: formData.tradeUnionRateEmployer ?? 2.0,
+      socialInsRateEmployee: effectiveInsuranceRates.socialInsRateEmployee ?? 8.0,
+      healthInsRateEmployee: effectiveInsuranceRates.healthInsRateEmployee ?? 1.5,
+      unemploymentInsRateEmployee: effectiveInsuranceRates.unemploymentInsRateEmployee ?? 1.0,
+      socialInsRateEmployer: effectiveInsuranceRates.socialInsRateEmployer ?? 17.5,
+      healthInsRateEmployer: effectiveInsuranceRates.healthInsRateEmployer ?? 3.0,
+      unemploymentInsRateEmployer: effectiveInsuranceRates.unemploymentInsRateEmployer ?? 1.0,
+      tradeUnionRateEmployer: effectiveInsuranceRates.tradeUnionRateEmployer ?? 2.0,
       note: ''
     });
     setIsInsurancePeriodModalOpen(true);
@@ -798,10 +862,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       title: 'Xác Nhận Xóa Giai Đoạn Đóng BHXH',
       message: `Bạn có chắc chắn muốn xóa giai đoạn áp dụng tỷ lệ đóng BHXH "${periodName}"?`,
       onConfirm: () => {
-        const updated = {
+        const updated = syncEffectivePeriodsToSettings({
           ...formData,
           insuranceRatePeriods: (formData.insuranceRatePeriods || []).filter(p => p.id !== id)
-        };
+        });
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -866,10 +930,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     // Sắp xếp theo fromMonth giảm dần (giai đoạn mới nhất lên trên)
     updatedList.sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
-    const updated: SystemSettings = {
+    const updated = syncEffectivePeriodsToSettings({
       ...formData,
       insuranceRatePeriods: updatedList
-    };
+    });
     setFormData(updated);
     onUpdateSettings(updated);
     setIsInsurancePeriodModalOpen(false);
@@ -887,10 +951,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       fromMonth: defaultPeriodStartMonth,
       toMonth: '',
       isOngoing: true,
-      otWeekdayRatePercent: Math.round((formData.otWeekdayRate ?? 1.5) * 100),
-      otWeekendRatePercent: Math.round((formData.otWeekendRate ?? 2.0) * 100),
-      otHolidayRatePercent: Math.round((formData.otHolidayRate ?? 3.0) * 100),
-      otNightBonusRatePercent: Math.round((formData.otNightBonusRate ?? 0.3) * 100),
+      otWeekdayRatePercent: Math.round((effectiveOtRates.otWeekdayRate ?? 1.5) * 1000) / 10,
+      otWeekendRatePercent: Math.round((effectiveOtRates.otWeekendRate ?? 2.0) * 1000) / 10,
+      otHolidayRatePercent: Math.round((effectiveOtRates.otHolidayRate ?? 3.0) * 1000) / 10,
+      otNightBonusRatePercent: Math.round((effectiveOtRates.otNightBonusRate ?? 0.3) * 1000) / 10,
       note: ''
     });
   };
@@ -944,7 +1008,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       : [...existing, item]
     ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
-    const updated = { ...formData, otRatePeriods: nextList };
+    const updated = syncEffectivePeriodsToSettings({ ...formData, otRatePeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
     setOtPeriodModal(null);
@@ -957,10 +1021,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       title: 'Xác Nhận Xóa Giai Đoạn Hệ Số OT',
       message: `Bạn có chắc chắn muốn xóa giai đoạn "${target?.name || target?.fromMonth || 'này'}"?`,
       onConfirm: () => {
-        const updated = {
+        const updated = syncEffectivePeriodsToSettings({
           ...formData,
           otRatePeriods: (formData.otRatePeriods || []).filter(p => p.id !== id)
-        };
+        });
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -977,9 +1041,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       fromMonth: defaultPeriodStartMonth,
       toMonth: '',
       isOngoing: true,
-      personalDeduction: formData.personalDeduction ?? 15500000,
-      dependentDeduction: formData.dependentDeduction ?? 6200000,
-      monthlyMealFlatRate: formData.monthlyMealFlatRate ?? 1200000,
+      personalDeduction: effectiveFamilyDeductions.personalDeduction ?? 15500000,
+      dependentDeduction: effectiveFamilyDeductions.dependentDeduction ?? 6200000,
+      monthlyMealFlatRate: effectiveFamilyDeductions.monthlyMealFlatRate ?? 1200000,
       note: ''
     });
   };
@@ -1031,7 +1095,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       : [...existing, item]
     ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
-    const updated = { ...formData, familyDeductionPeriods: nextList };
+    const updated = syncEffectivePeriodsToSettings({ ...formData, familyDeductionPeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
     setFamilyDedPeriodModal(null);
@@ -1044,10 +1108,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       title: 'Xác Nhận Xóa Giai Đoạn Giảm Trừ Gia Cảnh',
       message: `Bạn có chắc chắn muốn xóa giai đoạn "${target?.name || target?.fromMonth || 'này'}"?`,
       onConfirm: () => {
-        const updated = {
+        const updated = syncEffectivePeriodsToSettings({
           ...formData,
           familyDeductionPeriods: (formData.familyDeductionPeriods || []).filter(p => p.id !== id)
-        };
+        });
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -1057,8 +1121,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   // 3. Tax Bracket Periods (opens EditTaxBracketsModal in period mode)
   const handleOpenAddTaxBracketPeriod = () => {
-    const baseBrackets = (formData.taxBrackets && formData.taxBrackets.length > 0)
-      ? formData.taxBrackets
+    const baseBrackets = (effectiveTaxBrackets.brackets && effectiveTaxBrackets.brackets.length > 0)
+      ? effectiveTaxBrackets.brackets
       : DEFAULT_TAX_BRACKETS;
     setEditingTaxBracketPeriod({
       id: null,
@@ -1102,7 +1166,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       : [...existing, item]
     ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
-    const updated = { ...formData, taxBracketPeriods: nextList };
+    const updated = syncEffectivePeriodsToSettings({ ...formData, taxBracketPeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
     setEditingTaxBracketPeriod(null);
@@ -1115,10 +1179,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       title: 'Xác Nhận Xóa Giai Đoạn Biểu Thuế',
       message: `Bạn có chắc chắn muốn xóa giai đoạn biểu thuế "${target?.name || target?.fromMonth || 'này'}"?`,
       onConfirm: () => {
-        const updated = {
+        const updated = syncEffectivePeriodsToSettings({
           ...formData,
           taxBracketPeriods: (formData.taxBracketPeriods || []).filter(p => p.id !== id)
-        };
+        });
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -1135,9 +1199,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       fromMonth: defaultPeriodStartMonth,
       toMonth: '',
       isOngoing: true,
-      taxWithholdingRateResident: formData.taxWithholdingRateResident ?? 10,
-      taxWithholdingThreshold: formData.taxWithholdingThreshold ?? 5000000,
-      taxWithholdingRateNonResident: formData.taxWithholdingRateNonResident ?? 20,
+      taxWithholdingRateResident: effectiveTaxWithholding.taxWithholdingRateResident ?? 10,
+      taxWithholdingThreshold: effectiveTaxWithholding.taxWithholdingThreshold ?? 5000000,
+      taxWithholdingRateNonResident: effectiveTaxWithholding.taxWithholdingRateNonResident ?? 20,
       note: ''
     });
   };
@@ -1189,7 +1253,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       : [...existing, item]
     ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
-    const updated = { ...formData, taxWithholdingPeriods: nextList };
+    const updated = syncEffectivePeriodsToSettings({ ...formData, taxWithholdingPeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
     setTaxWithholdingPeriodModal(null);
@@ -1202,10 +1266,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       title: 'Xác Nhận Xóa Giai Đoạn Khấu Trừ Tại Nguồn',
       message: `Bạn có chắc chắn muốn xóa giai đoạn "${target?.name || target?.fromMonth || 'này'}"?`,
       onConfirm: () => {
-        const updated = {
+        const updated = syncEffectivePeriodsToSettings({
           ...formData,
           taxWithholdingPeriods: (formData.taxWithholdingPeriods || []).filter(p => p.id !== id)
-        };
+        });
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -1215,7 +1279,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   // 5. Tax Exemption Periods (opens EditTaxExemptionModal in period mode)
   const handleOpenAddTaxExemptionPeriod = () => {
-    const baseRules = formData.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES;
+    const baseRules = effectiveTaxExemption.rules || DEFAULT_TAX_EXEMPTION_RULES;
     setEditingTaxExemptionPeriod({
       id: null,
       fromMonth: defaultPeriodStartMonth,
@@ -1258,7 +1322,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       : [...existing, item]
     ).sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
 
-    const updated = { ...formData, taxExemptionPeriods: nextList };
+    const updated = syncEffectivePeriodsToSettings({ ...formData, taxExemptionPeriods: nextList });
     setFormData(updated);
     onUpdateSettings(updated);
     setEditingTaxExemptionPeriod(null);
@@ -1271,10 +1335,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       title: 'Xác Nhận Xóa Giai Đoạn Miễn Thuế TNCN',
       message: `Bạn có chắc chắn muốn xóa giai đoạn miễn thuế "${target?.name || target?.fromMonth || 'này'}"?`,
       onConfirm: () => {
-        const updated = {
+        const updated = syncEffectivePeriodsToSettings({
           ...formData,
           taxExemptionPeriods: (formData.taxExemptionPeriods || []).filter(p => p.id !== id)
-        };
+        });
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -1733,13 +1797,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                       const input = window.prompt('Nhập năm làm việc mặc định:', String(formData.currentYear));
                       const yr = parseInt(input || '', 10);
                       if (yr >= 1990 && yr <= 2100) {
-                        setFormData(prev => ({ ...prev, currentYear: yr }));
+                        setFormData(prev => syncEffectivePeriodsToSettings({ ...prev, currentYear: yr }));
                         setStandardConfigYear(yr);
                       }
                       return;
                     }
                     const yr = Number(e.target.value);
-                    setFormData(prev => ({ ...prev, currentYear: yr }));
+                    setFormData(prev => syncEffectivePeriodsToSettings({ ...prev, currentYear: yr }));
                     setStandardConfigYear(yr);
                   }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
@@ -1757,7 +1821,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <select
                   disabled={!canEditSettings}
                   value={formData.currentMonth}
-                  onChange={e => setFormData(prev => ({ ...prev, currentMonth: Number(e.target.value) }))}
+                  onChange={e => setFormData(prev => syncEffectivePeriodsToSettings({ ...prev, currentMonth: Number(e.target.value) }))}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 >
                   {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
@@ -2172,21 +2236,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
           {/* OT Rates */}
           <div className="pt-4 border-t border-slate-200 space-y-4">
-            <h3 className="text-sm font-bold uppercase text-slate-800 tracking-wider flex items-center gap-2">
-              <Percent className="w-4 h-4 text-emerald-600" />
-              <span>Hệ Số Tính Tiền Làm Thêm Giờ (Overtime) Theo Luật Lao Động</span>
-            </h3>
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+              <h3 className="text-sm font-bold uppercase text-slate-800 tracking-wider flex items-center gap-2">
+                <Percent className="w-4 h-4 text-emerald-600" />
+                <span>Hệ Số Tính Tiền Làm Thêm Giờ (Overtime) Theo Luật Lao Động</span>
+              </h3>
+              <span className="text-[11px] bg-emerald-50 text-emerald-800 px-2.5 py-0.5 rounded-full font-semibold border border-emerald-200">
+                Hiện hành T{formData.currentMonth}/{formData.currentYear}: {effectiveOtRates.periodName}
+              </span>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Làm thêm ngày thường</label>
                 <div className="flex items-center gap-1">
                   <input
-                    type="number"
-                    step={0.1}
-                    disabled={!canEditSettings}
-                    value={formData.otWeekdayRate * 100}
-                    onChange={e => setFormData({ ...formData, otWeekdayRate: Number(e.target.value) / 100 })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-slate-900"
+                    type="text"
+                    readOnly
+                    tabIndex={-1}
+                    value={Math.round((effectiveOtRates.otWeekdayRate ?? 1.5) * 1000) / 10}
+                    className="w-full px-3 py-2 border border-slate-200 bg-slate-100 rounded-lg font-mono font-bold text-slate-900 cursor-default focus:outline-none"
                   />
                   <span className="font-bold text-slate-600">%</span>
                 </div>
@@ -2197,12 +2265,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <label className="block font-semibold text-slate-700 mb-1">Làm thêm ngày nghỉ tuần (CN)</label>
                 <div className="flex items-center gap-1">
                   <input
-                    type="number"
-                    step={0.1}
-                    disabled={!canEditSettings}
-                    value={formData.otWeekendRate * 100}
-                    onChange={e => setFormData({ ...formData, otWeekendRate: Number(e.target.value) / 100 })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-slate-900"
+                    type="text"
+                    readOnly
+                    tabIndex={-1}
+                    value={Math.round((effectiveOtRates.otWeekendRate ?? 2.0) * 1000) / 10}
+                    className="w-full px-3 py-2 border border-slate-200 bg-slate-100 rounded-lg font-mono font-bold text-slate-900 cursor-default focus:outline-none"
                   />
                   <span className="font-bold text-slate-600">%</span>
                 </div>
@@ -2213,12 +2280,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <label className="block font-semibold text-slate-700 mb-1">Làm thêm ngày Lễ, Tết</label>
                 <div className="flex items-center gap-1">
                   <input
-                    type="number"
-                    step={0.1}
-                    disabled={!canEditSettings}
-                    value={formData.otHolidayRate * 100}
-                    onChange={e => setFormData({ ...formData, otHolidayRate: Number(e.target.value) / 100 })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-slate-900"
+                    type="text"
+                    readOnly
+                    tabIndex={-1}
+                    value={Math.round((effectiveOtRates.otHolidayRate ?? 3.0) * 1000) / 10}
+                    className="w-full px-3 py-2 border border-slate-200 bg-slate-100 rounded-lg font-mono font-bold text-slate-900 cursor-default focus:outline-none"
                   />
                   <span className="font-bold text-slate-600">%</span>
                 </div>
@@ -2229,12 +2295,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <label className="block font-semibold text-slate-700 mb-1">Phụ cấp làm thêm ban đêm</label>
                 <div className="flex items-center gap-1">
                   <input
-                    type="number"
-                    step={0.1}
-                    disabled={!canEditSettings}
-                    value={formData.otNightBonusRate * 100}
-                    onChange={e => setFormData({ ...formData, otNightBonusRate: Number(e.target.value) / 100 })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-slate-900"
+                    type="text"
+                    readOnly
+                    tabIndex={-1}
+                    value={Math.round((effectiveOtRates.otNightBonusRate ?? 0.3) * 1000) / 10}
+                    className="w-full px-3 py-2 border border-slate-200 bg-slate-100 rounded-lg font-mono font-bold text-slate-900 cursor-default focus:outline-none"
                   />
                   <span className="font-bold text-slate-600">%</span>
                 </div>
@@ -2335,57 +2400,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <ShieldCheck className="w-4 h-4 text-emerald-600" />
                 <span>Mức Giảm Trừ Gia Cảnh & Định Mức Ăn Ca</span>
               </h3>
+              <span className="text-[11px] bg-teal-50 text-teal-800 px-2.5 py-0.5 rounded-full font-semibold border border-teal-200">
+                Hiện hành T{formData.currentMonth}/{formData.currentYear}: {effectiveFamilyDeductions.periodName}
+              </span>
             </div>
 
-            {/* Giảm trừ gia cảnh & Định mức tiền ăn ca */}
+            {/* Giảm trừ gia cảnh & Định mức tiền ăn ca (Hiển thị hiện hành theo cấu hình từng thời điểm) */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Giảm Trừ Bản Thân (VNĐ/tháng) *</label>
                 <input
-                  type="number"
-                  step={500000}
-                  disabled={!canEditSettings}
-                  value={formData.personalDeduction}
-                  onChange={e => setFormData({ ...formData, personalDeduction: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-emerald-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  type="text"
+                  readOnly
+                  tabIndex={-1}
+                  value={formatVND(effectiveFamilyDeductions.personalDeduction)}
+                  className="w-full px-3 py-2 border border-slate-200 bg-slate-100 rounded-lg font-mono font-bold text-emerald-700 cursor-default focus:outline-none"
                 />
-                <span className="text-[10px] text-slate-500 mt-0.5 block">Mức quy định hiện hành: 15,500,000 đ/tháng</span>
+                <span className="text-[10px] text-slate-500 mt-0.5 block">Theo cấu hình giai đoạn hiện hành T{formData.currentMonth}/{formData.currentYear}</span>
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Giảm Trừ 1 Người Phụ Thuộc (VNĐ/tháng) *</label>
                 <input
-                  type="number"
-                  step={100000}
-                  disabled={!canEditSettings}
-                  value={formData.dependentDeduction}
-                  onChange={e => setFormData({ ...formData, dependentDeduction: Number(e.target.value) })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-emerald-700 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  type="text"
+                  readOnly
+                  tabIndex={-1}
+                  value={formatVND(effectiveFamilyDeductions.dependentDeduction)}
+                  className="w-full px-3 py-2 border border-slate-200 bg-slate-100 rounded-lg font-mono font-bold text-emerald-700 cursor-default focus:outline-none"
                 />
-                <span className="text-[10px] text-slate-500 mt-0.5 block">Mức quy định hiện hành: 6,200,000 đ/tháng/người</span>
+                <span className="text-[10px] text-slate-500 mt-0.5 block">Theo cấu hình giai đoạn hiện hành T{formData.currentMonth}/{formData.currentYear}</span>
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Định Mức Tiền Ăn Ca Miễn Thuế (VNĐ/tháng) *</label>
                 <input
-                  type="number"
-                  step={50000}
-                  disabled={!canEditSettings}
-                  value={formData.monthlyMealFlatRate ?? 1200000}
-                  onChange={e => {
-                    const newMealRate = Number(e.target.value);
-                    setFormData({
-                      ...formData,
-                      monthlyMealFlatRate: newMealRate,
-                      taxExemptionRules: {
-                        ...(formData.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES),
-                        mealExemptMonthlyCap: newMealRate
-                      }
-                    });
-                  }}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-amber-700 focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                  type="text"
+                  readOnly
+                  tabIndex={-1}
+                  value={formatVND(effectiveFamilyDeductions.monthlyMealFlatRate)}
+                  className="w-full px-3 py-2 border border-slate-200 bg-slate-100 rounded-lg font-mono font-bold text-amber-700 cursor-default focus:outline-none"
                 />
-                <span className="text-[10px] text-slate-500 mt-0.5 block">Mức quy định hiện hành: 1,200,000 đ/tháng</span>
+                <span className="text-[10px] text-slate-500 mt-0.5 block">Theo cấu hình giai đoạn hiện hành T{formData.currentMonth}/{formData.currentYear}</span>
               </div>
             </div>
 
@@ -2480,27 +2535,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     <Sliders className="w-4 h-4 text-indigo-600" />
                     Biểu Thuế Lũy Tiến Từng Phần (Thu nhập từ tiền lương, tiền công)
                   </span>
-                  <span className="text-[11px] text-slate-500">
-                    Đang áp dụng mặc định: <strong>{(formData.taxBrackets && formData.taxBrackets.length > 0) ? formData.taxBrackets.length : 5} bậc thuế (Chuẩn hiện hành)</strong>
+                  <span className="text-[11px] text-slate-600 flex items-center gap-1.5 flex-wrap mt-0.5">
+                    <span>
+                      Đang áp dụng hiện hành (T{formData.currentMonth}/{formData.currentYear}):{' '}
+                      <strong className="text-indigo-800">{effectiveTaxBrackets.brackets.length} bậc thuế</strong>
+                    </span>
+                    <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full font-bold text-[10px] border border-indigo-200">
+                      {effectiveTaxBrackets.periodName}
+                    </span>
                   </span>
                 </div>
                 {canEditSettings && (
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingTaxBracketPeriod(null);
-                        setIsTaxBracketsModalOpen(true);
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
-                    >
-                      <Sliders className="w-3.5 h-3.5" />
-                      <span>Chỉnh Sửa Biểu Thuế Lũy Tiến</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={handleOpenAddTaxBracketPeriod}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold text-xs rounded-lg transition-colors cursor-pointer"
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Thêm Giai Đoạn Biểu Thuế</span>
@@ -2510,8 +2560,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
               </div>
 
               {/* Grid of current brackets preview */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 pt-1 text-xs">
-                {((formData.taxBrackets && formData.taxBrackets.length > 0) ? formData.taxBrackets : DEFAULT_TAX_BRACKETS).map(b => (
+              <div className={`grid grid-cols-2 sm:grid-cols-3 ${effectiveTaxBrackets.brackets.length >= 7 ? 'lg:grid-cols-7' : 'lg:grid-cols-5'} gap-2 pt-1 text-xs`}>
+                {effectiveTaxBrackets.brackets.map(b => (
                   <div key={b.bracket} className="bg-white p-2.5 rounded-lg border border-indigo-100 text-center shadow-2xs">
                     <div className="font-bold text-slate-800 text-[11px]">{b.name}</div>
                     <div className="text-indigo-700 font-black text-xs mt-0.5">
@@ -2605,9 +2655,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     Áp dụng cho hợp đồng dưới 3 tháng, vãng lai, yêu cầu khấu trừ hoặc cá nhân không cư trú
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 rounded-full font-bold text-[10px] border border-amber-300">
-                    Mặc định: {formData.taxWithholdingRateResident ?? 10}%
+                    Hiện hành T{formData.currentMonth}/{formData.currentYear}: {effectiveTaxWithholding.taxWithholdingRateResident}% ({effectiveTaxWithholding.periodName})
                   </span>
                   {canEditSettings && (
                     <button
@@ -2622,7 +2672,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 </div>
               </div>
 
-              {/* Form nhập thông số khấu trừ tại nguồn */}
+              {/* Hiển thị thông số khấu trừ tại nguồn hiện hành theo cấu hình từng thời điểm */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs pt-1">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -2630,19 +2680,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   </label>
                   <div className="flex items-center gap-1.5">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      disabled={!canEditSettings}
-                      value={formData.taxWithholdingRateResident ?? 10}
-                      onChange={e => setFormData({ ...formData, taxWithholdingRateResident: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-amber-900 bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveTaxWithholding.taxWithholdingRateResident ?? 10}
+                      className="w-full px-3 py-2 border border-amber-200 rounded-lg font-mono font-bold text-amber-900 bg-amber-100/50 cursor-default outline-none"
                     />
                     <span className="font-bold text-slate-600">%</span>
                   </div>
                   <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    Mặc định 10% (có thể tùy chỉnh theo quy chế)
+                    Theo cấu hình giai đoạn hiện hành T{formData.currentMonth}/{formData.currentYear}
                   </span>
                 </div>
 
@@ -2651,16 +2698,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     Mức Chi Trả Áp Dụng Khấu Trừ (VNĐ/lần) *
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    step={500000}
-                    disabled={!canEditSettings}
-                    value={formData.taxWithholdingThreshold ?? 5000000}
-                    onChange={e => setFormData({ ...formData, taxWithholdingThreshold: Number(e.target.value) })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-amber-900 bg-white focus:ring-2 focus:ring-amber-500 outline-none"
+                    type="text"
+                    readOnly
+                    tabIndex={-1}
+                    value={formatVND(effectiveTaxWithholding.taxWithholdingThreshold ?? 5000000)}
+                    className="w-full px-3 py-2 border border-amber-200 rounded-lg font-mono font-bold text-amber-900 bg-amber-100/50 cursor-default outline-none"
                   />
                   <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    Quy định: từ 5.000.000 đ/lần trở lên khấu trừ 10%
+                    Theo cấu hình giai đoạn hiện hành T{formData.currentMonth}/{formData.currentYear}
                   </span>
                 </div>
 
@@ -2670,19 +2715,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   </label>
                   <div className="flex items-center gap-1.5">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      disabled={!canEditSettings}
-                      value={formData.taxWithholdingRateNonResident ?? 20}
-                      onChange={e => setFormData({ ...formData, taxWithholdingRateNonResident: Number(e.target.value) })}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-rose-800 bg-white focus:ring-2 focus:ring-rose-500 outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveTaxWithholding.taxWithholdingRateNonResident ?? 20}
+                      className="w-full px-3 py-2 border border-rose-200 rounded-lg font-mono font-bold text-rose-800 bg-rose-50/70 cursor-default outline-none"
                     />
                     <span className="font-bold text-slate-600">%</span>
                   </div>
                   <span className="text-[10px] text-slate-500 mt-0.5 block">
-                    Áp dụng thuế suất cố định 20% theo quy định
+                    Theo cấu hình giai đoạn hiện hành T{formData.currentMonth}/{formData.currentYear}
                   </span>
                 </div>
               </div>
@@ -2779,27 +2821,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     <ShieldCheck className="w-4 h-4 text-emerald-600" />
                     Thiết Lập Thu Nhập Miễn Thuế TNCN (Tăng ca trần 40h/tháng & 200h/năm, Ăn ca 1.200.000 đ...)
                   </span>
-                  <span className="text-[11px] text-slate-500">
-                    Khống chế mức trần OT 40h/tháng, 200h/năm; mức ăn ca 1.200.000 đ; trang phục, điện thoại, xăng xe
+                  <span className="text-[11px] text-slate-600 flex items-center gap-1.5 flex-wrap mt-0.5">
+                    <span>Đang hiển thị quy tắc hiện hành T{formData.currentMonth}/{formData.currentYear}:</span>
+                    <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full font-bold text-[10px] border border-emerald-200">
+                      {effectiveTaxExemption.periodName}
+                    </span>
                   </span>
                 </div>
                 {canEditSettings && (
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
-                      onClick={() => {
-                        setEditingTaxExemptionPeriod(null);
-                        setIsTaxExemptionModalOpen(true);
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5" />
-                      <span>Chỉnh Sửa Thiết Lập Miễn Thuế</span>
-                    </button>
-                    <button
-                      type="button"
                       onClick={handleOpenAddTaxExemptionPeriod}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-lg transition-colors cursor-pointer"
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-xs"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Thêm Giai Đoạn Miễn Thuế</span>
@@ -2808,9 +2842,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 )}
               </div>
 
-              {/* Grid of current rules preview */}
+              {/* Grid of current rules preview (tự động lấy từ cấu hình theo từng thời điểm) */}
               {(() => {
-                const exRules = formData.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES;
+                const exRules = effectiveTaxExemption.rules || DEFAULT_TAX_EXEMPTION_RULES;
                 return (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1 text-xs">
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100 shadow-2xs">
@@ -2834,7 +2868,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                         {exRules.mealExemptMode === 'fully_taxable' && 'Tính thuế toàn bộ'}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        {exRules.mealExemptMode === 'capped' ? 'Vượt 1.200.000 đ sẽ tính thuế' : 'Theo quy chế'}
+                        {exRules.mealExemptMode === 'capped' ? `Vượt ${formatVND(exRules.mealExemptMonthlyCap || 1200000)} sẽ tính thuế` : 'Theo quy chế'}
                       </div>
                     </div>
 
@@ -2846,7 +2880,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                         {exRules.uniformExemptMode === 'fully_taxable' && 'Tính thuế toàn bộ'}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        {exRules.uniformExemptMode === 'capped' ? 'Tối đa 5tr/năm (~416k/tháng)' : 'Theo quy chế'}
+                        {exRules.uniformExemptMode === 'capped'
+                          ? `Tối đa ${formatVND(Math.round((exRules.uniformExemptMonthlyCap || 416667) * 12))}/năm`
+                          : 'Theo quy chế'}
                       </div>
                     </div>
 
@@ -2953,66 +2989,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <span>Cơ Sở Tính & Tỷ Lệ Trích Đóng Bảo Hiểm Xã Hội (BHXH, BHYT, BHTN, KPCĐ)</span>
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Thiết lập tỷ lệ mặc định cho Người lao động, Doanh nghiệp và các giai đoạn thay đổi tỷ lệ đóng theo từng thời điểm (đồng bộ hai chiều lên Google Sheets)
+                Hiển thị tỷ lệ trích đóng hiện hành được lấy từ Cấu Hình Tỷ Lệ Đóng BHXH Theo Từng Thời Điểm (đồng bộ hai chiều lên Google Sheets)
               </p>
             </div>
             <div className="flex items-center gap-2 flex-wrap text-xs">
               <span className="text-[11px] bg-emerald-50 text-emerald-700 px-2.5 py-1 rounded-full font-semibold border border-emerald-200">
                 Tháng hiện tại: Tháng {formData.currentMonth}/{formData.currentYear}
               </span>
-              {canEditSettings && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormData(prev => ({
-                        ...prev,
-                        socialInsRateEmployee: 8.0,
-                        healthInsRateEmployee: 1.5,
-                        unemploymentInsRateEmployee: 1.0,
-                        socialInsRateEmployer: 17.5,
-                        healthInsRateEmployer: 3.0,
-                        unemploymentInsRateEmployer: 1.0,
-                        tradeUnionRateEmployer: 2.0
-                      }));
-                    }}
-                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-lg transition-colors cursor-pointer border border-slate-300"
-                  >
-                    Chuẩn Luật (10.5% / 23.5%)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormData(prev => ({
-                        ...prev,
-                        unemploymentInsRateEmployee: 0,
-                        unemploymentInsRateEmployer: 0
-                      }));
-                    }}
-                    className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold rounded-lg transition-colors cursor-pointer border border-amber-200"
-                    title="Áp dụng chính sách hỗ trợ miễn nộp BHTN"
-                  >
-                    Miễn BHTN (0%)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormData(prev => ({
-                        ...prev,
-                        tradeUnionRateEmployer: 0
-                      }));
-                    }}
-                    className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold rounded-lg transition-colors cursor-pointer border border-blue-200"
-                    title="Chưa thành lập công đoàn cơ sở"
-                  >
-                    KPCĐ (0%)
-                  </button>
-                </>
-              )}
+              <span className="text-[11px] bg-purple-50 text-purple-800 px-2.5 py-1 rounded-full font-bold border border-purple-200">
+                Đang áp dụng: {effectiveInsuranceRates.periodName}
+              </span>
             </div>
           </div>
 
-          {/* Editable Insurance Rates Grids */}
+          {/* Read-only Current Effective Insurance Rates Grids */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
             {/* Tỷ lệ NLĐ */}
             <div className="p-4 bg-orange-50/50 rounded-xl border border-orange-200/80 space-y-3">
@@ -3022,7 +3012,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   <span className="text-[11px] text-slate-500">Khấu trừ trực tiếp vào thu nhập của nhân viên</span>
                 </div>
                 <span className="px-2.5 py-1 bg-red-100 text-red-700 rounded-lg font-mono font-black text-xs">
-                  Tổng: {((formData.socialInsRateEmployee || 0) + (formData.healthInsRateEmployee || 0) + (formData.unemploymentInsRateEmployee || 0)).toFixed(1).replace(/\.0$/, '')}%
+                  Tổng: {effectiveInsuranceRates.totalEmpRate.toFixed(1).replace(/\.0$/, '')}%
                 </span>
               </div>
 
@@ -3031,54 +3021,45 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   <label className="block font-semibold text-slate-700 mb-1">BHXH NLĐ (%)</label>
                   <div className="flex items-center gap-1">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      disabled={!canEditSettings}
-                      value={formData.socialInsRateEmployee}
-                      onChange={e => setFormData({ ...formData, socialInsRateEmployee: Math.max(0, Number(e.target.value)) })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveInsuranceRates.socialInsRateEmployee}
+                      className="w-full px-2.5 py-1.5 border border-orange-200 rounded-lg font-mono font-bold text-slate-900 bg-orange-100/40 cursor-default focus:outline-none"
                     />
                     <span className="font-bold text-slate-500">%</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 8.0%</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Theo giai đoạn T{formData.currentMonth}/{formData.currentYear}</span>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">BHYT NLĐ (%)</label>
                   <div className="flex items-center gap-1">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      disabled={!canEditSettings}
-                      value={formData.healthInsRateEmployee}
-                      onChange={e => setFormData({ ...formData, healthInsRateEmployee: Math.max(0, Number(e.target.value)) })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveInsuranceRates.healthInsRateEmployee}
+                      className="w-full px-2.5 py-1.5 border border-orange-200 rounded-lg font-mono font-bold text-slate-900 bg-orange-100/40 cursor-default focus:outline-none"
                     />
                     <span className="font-bold text-slate-500">%</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.5%</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Theo giai đoạn T{formData.currentMonth}/{formData.currentYear}</span>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">BHTN NLĐ (%)</label>
                   <div className="flex items-center gap-1">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      disabled={!canEditSettings}
-                      value={formData.unemploymentInsRateEmployee}
-                      onChange={e => setFormData({ ...formData, unemploymentInsRateEmployee: Math.max(0, Number(e.target.value)) })}
-                      className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-orange-500 focus:outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveInsuranceRates.unemploymentInsRateEmployee}
+                      className="w-full px-2.5 py-1.5 border border-orange-200 rounded-lg font-mono font-bold text-slate-900 bg-orange-100/40 cursor-default focus:outline-none"
                     />
                     <span className="font-bold text-slate-500">%</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.0%</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Theo giai đoạn T{formData.currentMonth}/{formData.currentYear}</span>
                 </div>
               </div>
             </div>
@@ -3091,7 +3072,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   <span className="text-[11px] text-slate-500">Chi phí bảo hiểm và kinh phí công đoàn DN chi trả</span>
                 </div>
                 <span className="px-2.5 py-1 bg-blue-100 text-blue-800 rounded-lg font-mono font-black text-xs">
-                  Tổng: {((formData.socialInsRateEmployer || 0) + (formData.healthInsRateEmployer || 0) + (formData.unemploymentInsRateEmployer || 0) + (formData.tradeUnionRateEmployer || 0)).toFixed(1).replace(/\.0$/, '')}%
+                  Tổng: {effectiveInsuranceRates.totalErRate.toFixed(1).replace(/\.0$/, '')}%
                 </span>
               </div>
 
@@ -3100,88 +3081,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                   <label className="block font-semibold text-slate-700 mb-1">BHXH DN</label>
                   <div className="flex items-center gap-1">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      disabled={!canEditSettings}
-                      value={formData.socialInsRateEmployer}
-                      onChange={e => setFormData({ ...formData, socialInsRateEmployer: Math.max(0, Number(e.target.value)) })}
-                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveInsuranceRates.socialInsRateEmployer}
+                      className="w-full px-2 py-1.5 border border-blue-200 rounded-lg font-mono font-bold text-slate-900 bg-blue-100/40 cursor-default focus:outline-none"
                     />
                     <span className="font-bold text-slate-500 text-[11px]">%</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 17.5%</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Hiện hành</span>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">BHYT DN</label>
                   <div className="flex items-center gap-1">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      disabled={!canEditSettings}
-                      value={formData.healthInsRateEmployer}
-                      onChange={e => setFormData({ ...formData, healthInsRateEmployer: Math.max(0, Number(e.target.value)) })}
-                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveInsuranceRates.healthInsRateEmployer}
+                      className="w-full px-2 py-1.5 border border-blue-200 rounded-lg font-mono font-bold text-slate-900 bg-blue-100/40 cursor-default focus:outline-none"
                     />
                     <span className="font-bold text-slate-500 text-[11px]">%</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 3.0%</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Hiện hành</span>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">BHTN DN</label>
                   <div className="flex items-center gap-1">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      disabled={!canEditSettings}
-                      value={formData.unemploymentInsRateEmployer}
-                      onChange={e => setFormData({ ...formData, unemploymentInsRateEmployer: Math.max(0, Number(e.target.value)) })}
-                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveInsuranceRates.unemploymentInsRateEmployer}
+                      className="w-full px-2 py-1.5 border border-blue-200 rounded-lg font-mono font-bold text-slate-900 bg-blue-100/40 cursor-default focus:outline-none"
                     />
                     <span className="font-bold text-slate-500 text-[11px]">%</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 1.0%</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Hiện hành</span>
                 </div>
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">KPCĐ DN</label>
                   <div className="flex items-center gap-1">
                     <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.1}
-                      disabled={!canEditSettings}
-                      value={formData.tradeUnionRateEmployer}
-                      onChange={e => setFormData({ ...formData, tradeUnionRateEmployer: Math.max(0, Number(e.target.value)) })}
-                      className="w-full px-2 py-1.5 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 focus:outline-none"
+                      type="text"
+                      readOnly
+                      tabIndex={-1}
+                      value={effectiveInsuranceRates.tradeUnionRateEmployer}
+                      className="w-full px-2 py-1.5 border border-blue-200 rounded-lg font-mono font-bold text-slate-900 bg-blue-100/40 cursor-default focus:outline-none"
                     />
                     <span className="font-bold text-slate-500 text-[11px]">%</span>
                   </div>
-                  <span className="text-[10px] text-slate-400 mt-0.5 block">Chuẩn: 2.0%</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">Hiện hành</span>
                 </div>
               </div>
             </div>
           </div>
 
           {/* Total Summary Callout */}
-          <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex items-center justify-between text-xs text-emerald-900">
+          <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-emerald-900">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
               <span>
                 <strong>Tổng Tỷ Lệ Toàn Đơn Vị (NLĐ + DN):</strong>{' '}
-                {((formData.socialInsRateEmployee || 0) + (formData.healthInsRateEmployee || 0) + (formData.unemploymentInsRateEmployee || 0) + (formData.socialInsRateEmployer || 0) + (formData.healthInsRateEmployer || 0) + (formData.unemploymentInsRateEmployer || 0) + (formData.tradeUnionRateEmployer || 0)).toFixed(1).replace(/\.0$/, '')}% quỹ lương đóng bảo hiểm
+                {effectiveInsuranceRates.totalRate.toFixed(1).replace(/\.0$/, '')}% quỹ lương đóng bảo hiểm
               </span>
             </div>
             <span className="text-[11px] text-emerald-700 font-semibold italic">
-              Cập nhật tự động vào Bảng lương & Báo cáo BHXH khi Lưu Cài Đặt
+              Nguồn: {effectiveInsuranceRates.periodName} (T{formData.currentMonth}/{formData.currentYear})
             </span>
           </div>
 
