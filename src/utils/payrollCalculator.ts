@@ -454,8 +454,8 @@ export const getTaxBracketsForMonth = (
     };
   }
   return {
-    brackets: (settings?.taxBrackets && settings.taxBrackets.length > 0) ? settings.taxBrackets : DEFAULT_TAX_BRACKETS,
-    periodName: 'Mặc định hệ thống',
+    brackets: Array.isArray(settings?.taxBrackets) ? settings.taxBrackets : DEFAULT_TAX_BRACKETS,
+    periodName: Array.isArray(settings?.taxBrackets) && settings.taxBrackets.length === 0 ? 'Chưa thiết lập biểu thuế' : 'Mặc định hệ thống',
     note: ''
   };
 };
@@ -1212,7 +1212,10 @@ export const calculateTaxBreakdown = (
     return { totalTax: 0, brackets: [], highestBracket: 0 };
   }
 
-  const activeBrackets = (brackets && brackets.length > 0) ? brackets : DEFAULT_TAX_BRACKETS;
+  const activeBrackets = brackets !== undefined ? brackets : DEFAULT_TAX_BRACKETS;
+  if (activeBrackets.length === 0) {
+    return { totalTax: 0, brackets: [], highestBracket: 0 };
+  }
   const sorted = [...activeBrackets].sort((a, b) => a.min - b.min);
   let totalTax = 0;
   let highestBracket = 0;
@@ -1577,7 +1580,7 @@ export const calculateEmployeePayroll = (
       tradeUnionEmp: 0,
       otherDeductions: otherDeductionAmount,
       netSalary: 0,
-      paymentStatus: 'draft'
+      paymentStatus: settings.monthlyPayrollStatuses?.[`${monthKey}_${employee.id}`] || 'draft'
     };
   }
 
@@ -2022,7 +2025,7 @@ export const calculateEmployeePayroll = (
     tradeUnionEmp: 0,
     otherDeductions: otherDeductionAmount,
     netSalary,
-    paymentStatus: 'draft'
+    paymentStatus: settings.monthlyPayrollStatuses?.[`${currentMonthStr}_${employee.id}`] || 'draft'
   };
 };
 
@@ -2259,7 +2262,8 @@ export const calculateAnnualPersonalIncomeTax = (
 ): number => {
   if (annualAssessableIncome <= 0) return 0;
 
-  const activeBrackets = brackets && brackets.length > 0 ? brackets : DEFAULT_TAX_BRACKETS;
+  const activeBrackets = brackets !== undefined ? brackets : DEFAULT_TAX_BRACKETS;
+  if (activeBrackets.length === 0) return 0;
   const sorted = [...activeBrackets].sort((a, b) => a.min - b.min);
   let totalTax = 0;
 

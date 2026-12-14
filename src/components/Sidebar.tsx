@@ -16,7 +16,8 @@ import {
   LogOut,
   TrendingUp,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  History
 } from 'lucide-react';
 import { useAuthRole } from '../context/AuthRoleContext';
 
@@ -29,6 +30,7 @@ interface SidebarProps {
   onRequestLogout?: () => void;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
+  isWorkspaceLocked?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -39,7 +41,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenSyncModal,
   onRequestLogout,
   isCollapsed = false,
-  onToggleCollapse
+  onToggleCollapse,
+  isWorkspaceLocked = false
 }) => {
   const { 
     currentUserRole, 
@@ -53,6 +56,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     canViewMeal,
     canViewAllowances,
     canViewTaxReport,
+    canViewActivityLogs,
     canEditSettings
   } = useAuthRole();
 
@@ -77,11 +81,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       canViewAllowances ? { id: 'allowances', label: 'Phụ Cấp Đặc Thù', icon: Gift } : null,
       canViewTaxReport ? { id: 'tax', label: 'Báo Cáo Thuế TNCN', icon: Receipt } : null,
       canManageUsers ? { id: 'users', label: 'Phân Quyền & Người Dùng', icon: UserCog } : null,
+      canViewActivityLogs ? { id: 'activity_logs', label: 'Nhật Ký Hoạt Động', icon: History } : null,
       canEditSettings ? { id: 'settings', label: 'Cài Đặt Hệ Thống', icon: Settings } : null,
     ].filter(Boolean) as { id: string; label: string; icon: any }[];
   }
 
   const handleItemClick = (id: string) => {
+    if (isWorkspaceLocked) return;
     onSelectTab(id);
     onCloseMobile();
   };
@@ -160,16 +166,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         {/* Navigation Links */}
-        <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto text-xs font-semibold">
+        <nav
+          aria-disabled={isWorkspaceLocked}
+          className={`flex-1 p-2.5 space-y-1 overflow-y-auto text-xs font-semibold transition-opacity ${
+            isWorkspaceLocked ? 'opacity-40 pointer-events-none select-none' : ''
+          }`}
+        >
           {navItems.map(item => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
+                disabled={isWorkspaceLocked}
                 onClick={() => handleItemClick(item.id)}
-                title={item.label}
-                className={`w-full flex items-center rounded-xl transition-all cursor-pointer ${
+                title={isWorkspaceLocked ? 'Chưa nạp xong dữ liệu từ Google Sheets' : item.label}
+                className={`w-full flex items-center rounded-xl transition-all cursor-pointer disabled:cursor-not-allowed ${
                   isCollapsed ? 'justify-center p-3' : 'gap-3 px-3.5 py-2.5 text-left'
                 } ${
                   isActive

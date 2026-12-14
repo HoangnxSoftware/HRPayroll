@@ -52,6 +52,7 @@ interface AuthRoleContextType {
   canViewTaxReport: boolean;
   canSyncGoogleSheets: boolean;
   canManageUsers: boolean;
+  canViewActivityLogs: boolean;
 
   roleLabel: string;
   roleDescription: string;
@@ -63,13 +64,6 @@ const DEMO_USERS_STORAGE_KEY = 'vietthanh_demo_users';
 const OFFICIAL_USERS_STORAGE_KEY = 'vietthanh_official_users';
 const LEGACY_USERS_STORAGE_KEY = 'vietthanh_payroll_users';
 const CURRENT_USER_STORAGE_KEY = 'vietthanh_current_user';
-
-const createInitialOfficialUsers = (): AppUser[] =>
-  INITIAL_USERS.map(u =>
-    u.username.toLowerCase() === 'admin'
-      ? { ...u, password: OFFICIAL_DEFAULT_ADMIN_PASSWORD }
-      : { ...u }
-  );
 
 const createInitialDemoUsers = (): AppUser[] =>
   INITIAL_USERS.map(u =>
@@ -105,7 +99,7 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     } catch (e) {
       console.error('Failed to load official users from localStorage', e);
     }
-    return createInitialOfficialUsers();
+    return createNewDatabaseAdminUser();
   });
 
   const [demoUsers, setDemoUsers] = useState<AppUser[]>(() => {
@@ -161,7 +155,7 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [currentUser]);
 
   const [selectedEmployeeIdForSelf, setSelectedEmployeeIdForSelf] = useState<string>(() => {
-    return currentUser?.employeeId || 'emp-004';
+    return currentUser?.employeeId || '';
   });
 
   useEffect(() => {
@@ -384,6 +378,7 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const canExportData = custom.canExportData ?? (currentUserRole !== 'employee');
   const canSyncGoogleSheets = custom.canSyncGoogleSheets ?? (currentUserRole === 'admin' || currentUserRole === 'accountant');
   const canViewDashboard = custom.canViewDashboard ?? (currentUserRole !== 'employee');
+  const canViewActivityLogs = custom.canViewActivityLogs ?? (currentUserRole === 'admin' || currentUserRole === 'accountant');
 
   const roleLabel =
     currentUserRole === 'admin' ? 'Quản trị viên (Admin)' :
@@ -442,6 +437,7 @@ export const AuthRoleProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         canViewTaxReport,
         canSyncGoogleSheets,
         canManageUsers,
+        canViewActivityLogs,
 
         roleLabel,
         roleDescription

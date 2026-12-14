@@ -1,5 +1,5 @@
 import { getAccessToken, invalidateGoogleToken, notifyGoogleNetworkError } from './authService';
-import { initialSettings } from '../data/initialData';
+import { EMPTY_SETTINGS } from '../data/initialData';
 import {
   SystemSettings,
   Employee,
@@ -15,7 +15,6 @@ import {
   Position,
   Holiday,
   TaxBracket,
-  TaxExemptionRules,
   FixedDaysOffPolicy,
   SalaryCalculationBasis,
   WorkHistoryItem,
@@ -30,11 +29,11 @@ import {
   TaxBracketPeriod,
   TaxWithholdingPeriod,
   TaxExemptionPeriod,
-  TaxCalculationMethod
+  TaxCalculationMethod,
+  PaymentStatus,
+  ActivityLogEntry
 } from '../types';
 import {
-  DEFAULT_TAX_BRACKETS,
-  DEFAULT_TAX_EXEMPTION_RULES,
   normalizeToMonthKey,
   calculateStandardDaysFromPolicy
 } from '../utils/payrollCalculator';
@@ -50,6 +49,7 @@ export interface FullPayrollData {
   timekeepings: TimekeepingRecord[];
   payrolls: PayrollRecord[];
   users?: AppUser[];
+  activityLogs?: ActivityLogEntry[];
 }
 
 export interface DriveSpreadsheetItem {
@@ -115,7 +115,9 @@ export const SHEET_NAMES = [
   'TaiKhoan_NguoiDung',
   'NgayCongChuan_Thang',
   'CauHinh_TyLeBHXH',
-  'CauHinh_LuongThue_ThoiDiem'
+  'CauHinh_LuongThue_ThoiDiem',
+  'TuyChon_ThueTNCN_Thang',
+  'NhatKy_HoatDong'
 ];
 
 /** Tên thư mục quản lý tập trung cơ sở dữ liệu trên Google Drive */
@@ -476,7 +478,7 @@ export const exportDataToGoogleSheets = async (
   // 3. Chuẩn bị dữ liệu tất cả các phân hệ dưới dạng TEXT
 
   // 3.1 Sheet HeThong_CaiDat (Cài đặt hệ thống, cơ sở tính lương, BHXH và Thuế)
-  const exRules = data.settings.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES;
+  const exRules = data.settings.taxExemptionRules || EMPTY_SETTINGS.taxExemptionRules!;
   const settingsRows = [
     ['CẤU HÌNH HỆ THỐNG & CƠ SỞ TÍNH LƯƠNG, BẢO HIỂM XÃ HỘI, THUẾ TNCN'],
     ['Nhóm Thiết Lập', 'Chỉ Số / Nội Dung Cài Đặt', 'Giá Trị Áp Dụng', 'Căn Cứ / Ghi Chú'],
@@ -486,62 +488,62 @@ export const exportDataToGoogleSheets = async (
     ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Mã số thuế (MST)', data.settings.taxCode || '', 'Mã định danh thuế'],
     ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Địa chỉ trụ sở', data.settings.address || '', 'Địa chỉ trụ sở chính'],
     ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Số điện thoại liên hệ', data.settings.phoneNumber || '', 'Hotline / Số điện thoại liên hệ'],
-    ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Năm làm việc', String(data.settings.currentYear || 2026), 'Năm tính lương'],
-    ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Tháng làm việc', String(data.settings.currentMonth || 9), 'Tháng tính lương'],
+    ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Năm làm việc', String(data.settings.currentYear || new Date().getFullYear()), 'Năm tính lương'],
+    ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Tháng làm việc', String(data.settings.currentMonth || (new Date().getMonth() + 1)), 'Tháng tính lương'],
     ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Giám đốc', data.settings.directorName || '', 'Ký duyệt bảng lương & chi trả'],
     ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Kế toán trưởng', data.settings.chiefAccountantName || '', 'Kiểm soát tài chính'],
     ['I. THÔNG TIN ĐƠN VỊ & CÁN BỘ PHỤ TRÁCH', 'Người lập biểu', data.settings.reportPreparerName || '', 'Chuyên viên tiền lương'],
 
     // II. Cơ sở tính lương & Thời gian làm việc
     ['II. CƠ SỞ TÍNH LƯƠNG & CHẾ ĐỘ THỜI GIAN', 'Chính sách ngày nghỉ cố định', data.settings.fixedDaysOffPolicy || 'sundays_and_half_saturdays', 'Chính sách nghỉ hàng tuần'],
-    ['II. CƠ SỞ TÍNH LƯƠNG & CHẾ ĐỘ THỜI GIAN', 'Số ngày công chuẩn trong tháng', String(data.settings.standardWorkDays), 'Số ngày làm việc hưởng đủ lương'],
-    ['II. CƠ SỞ TÍNH LƯƠNG & CHẾ ĐỘ THỜI GIAN', 'Giờ làm việc tiêu chuẩn / ngày', String(data.settings.standardWorkHoursPerDay), 'Giờ'],
-    ['II. CƠ SỞ TÍNH LƯƠNG & CHẾ ĐỘ THỜI GIAN', 'Hình thức tính lương mặc định', data.settings.defaultSalaryBasis, 'monthly: Lương tháng | daily: Ngày | hourly: Giờ | percent: KPI'],
+    ['II. CƠ SỞ TÍNH LƯƠNG & CHẾ ĐỘ THỜI GIAN', 'Số ngày công chuẩn trong tháng', String(data.settings.standardWorkDays ?? 0), 'Số ngày làm việc hưởng đủ lương'],
+    ['II. CƠ SỞ TÍNH LƯƠNG & CHẾ ĐỘ THỜI GIAN', 'Giờ làm việc tiêu chuẩn / ngày', String(data.settings.standardWorkHoursPerDay ?? 8), 'Giờ'],
+    ['II. CƠ SỞ TÍNH LƯƠNG & CHẾ ĐỘ THỜI GIAN', 'Hình thức tính lương mặc định', data.settings.defaultSalaryBasis || 'monthly', 'monthly: Lương tháng | daily: Ngày | hourly: Giờ | percent: KPI'],
 
     // III. Tỷ lệ làm thêm giờ (Overtime)
-    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Tỷ lệ làm thêm ngày thường', `${(data.settings.otWeekdayRate * 100).toFixed(0)}%`, 'Tối thiểu 150% lương giờ ngày bình thường'],
-    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Tỷ lệ làm thêm ngày nghỉ tuần (CN)', `${(data.settings.otWeekendRate * 100).toFixed(0)}%`, 'Tối thiểu 200% lương giờ ngày bình thường'],
-    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Tỷ lệ làm thêm ngày lễ, tết, nghỉ có lương', `${(data.settings.otHolidayRate * 100).toFixed(0)}%`, 'Tối thiểu 300% chưa kể tiền lương ngày lễ'],
-    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Phụ cấp làm thêm ban đêm', `${(data.settings.otNightBonusRate * 100).toFixed(0)}%`, 'Cộng thêm ít nhất 30% lương'],
+    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Tỷ lệ làm thêm ngày thường', `${((data.settings.otWeekdayRate ?? 0) * 100).toFixed(0)}%`, 'Tối thiểu 150% lương giờ ngày bình thường'],
+    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Tỷ lệ làm thêm ngày nghỉ tuần (CN)', `${((data.settings.otWeekendRate ?? 0) * 100).toFixed(0)}%`, 'Tối thiểu 200% lương giờ ngày bình thường'],
+    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Tỷ lệ làm thêm ngày lễ, tết, nghỉ có lương', `${((data.settings.otHolidayRate ?? 0) * 100).toFixed(0)}%`, 'Tối thiểu 300% chưa kể tiền lương ngày lễ'],
+    ['III. TỶ LỆ LÀM THÊM GIỜ (OVERTIME)', 'Phụ cấp làm thêm ban đêm', `${((data.settings.otNightBonusRate ?? 0) * 100).toFixed(0)}%`, 'Cộng thêm ít nhất 30% lương'],
 
     // IV. Cơ sở tính BHXH, BHYT, BHTN & Kinh phí Công đoàn
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHXH NLĐ', `${data.settings.socialInsRateEmployee}%`, '8.0% khấu trừ thu nhập NLĐ'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHYT NLĐ', `${data.settings.healthInsRateEmployee}%`, '1.5% khấu trừ thu nhập NLĐ'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHTN NLĐ', `${data.settings.unemploymentInsRateEmployee}%`, '1.0% khấu trừ thu nhập NLĐ'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'TỔNG TỶ LỆ TRÍCH ĐÓNG NLĐ', `${((data.settings.socialInsRateEmployee || 0) + (data.settings.healthInsRateEmployee || 0) + (data.settings.unemploymentInsRateEmployee || 0)).toFixed(1)}%`, '10.5% khấu trừ thu nhập NLĐ'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHXH Doanh nghiệp (NSDLĐ)', `${data.settings.socialInsRateEmployer}%`, '17.5% chi phí của DN'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHYT Doanh nghiệp (NSDLĐ)', `${data.settings.healthInsRateEmployer}%`, '3.0% chi phí của DN'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHTN Doanh nghiệp (NSDLĐ)', `${data.settings.unemploymentInsRateEmployer}%`, '1.0% chi phí của DN'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Kinh phí Công đoàn Doanh nghiệp (KPCĐ)', `${data.settings.tradeUnionRateEmployer}%`, '2.0% chi phí DN trích nộp công đoàn'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'TỔNG TỶ LỆ TRÍCH ĐÓNG DOANH NGHIỆP', `${((data.settings.socialInsRateEmployer || 0) + (data.settings.healthInsRateEmployer || 0) + (data.settings.unemploymentInsRateEmployer || 0) + (data.settings.tradeUnionRateEmployer || 0)).toFixed(1)}%`, '23.5% chi phí tiền lương DN'],
-    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'TỔNG TỶ LỆ NỘP CẢ ĐƠN VỊ (NLĐ + DN)', `${((data.settings.socialInsRateEmployee || 0) + (data.settings.healthInsRateEmployee || 0) + (data.settings.unemploymentInsRateEmployee || 0) + (data.settings.socialInsRateEmployer || 0) + (data.settings.healthInsRateEmployer || 0) + (data.settings.unemploymentInsRateEmployer || 0) + (data.settings.tradeUnionRateEmployer || 0)).toFixed(1)}%`, '34.0% quỹ lương đóng bảo hiểm'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHXH NLĐ', `${data.settings.socialInsRateEmployee ?? 0}%`, 'Khấu trừ thu nhập NLĐ'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHYT NLĐ', `${data.settings.healthInsRateEmployee ?? 0}%`, 'Khấu trừ thu nhập NLĐ'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHTN NLĐ', `${data.settings.unemploymentInsRateEmployee ?? 0}%`, 'Khấu trừ thu nhập NLĐ'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'TỔNG TỶ LỆ TRÍCH ĐÓNG NLĐ', `${((data.settings.socialInsRateEmployee || 0) + (data.settings.healthInsRateEmployee || 0) + (data.settings.unemploymentInsRateEmployee || 0)).toFixed(1)}%`, 'Tổng trích NLĐ'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHXH Doanh nghiệp (NSDLĐ)', `${data.settings.socialInsRateEmployer ?? 0}%`, 'Chi phí của DN'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHYT Doanh nghiệp (NSDLĐ)', `${data.settings.healthInsRateEmployer ?? 0}%`, 'Chi phí của DN'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Tỷ lệ BHTN Doanh nghiệp (NSDLĐ)', `${data.settings.unemploymentInsRateEmployer ?? 0}%`, 'Chi phí của DN'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'Kinh phí Công đoàn Doanh nghiệp (KPCĐ)', `${data.settings.tradeUnionRateEmployer ?? 0}%`, 'Chi phí DN trích nộp công đoàn'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'TỔNG TỶ LỆ TRÍCH ĐÓNG DOANH NGHIỆP', `${((data.settings.socialInsRateEmployer || 0) + (data.settings.healthInsRateEmployer || 0) + (data.settings.unemploymentInsRateEmployer || 0) + (data.settings.tradeUnionRateEmployer || 0)).toFixed(1)}%`, 'Tổng chi phí DN'],
+    ['IV. CƠ SỞ TÍNH BHXH & KINH PHÍ CÔNG ĐOÀN', 'TỔNG TỶ LỆ NỘP CẢ ĐƠN VỊ (NLĐ + DN)', `${((data.settings.socialInsRateEmployee || 0) + (data.settings.healthInsRateEmployee || 0) + (data.settings.unemploymentInsRateEmployee || 0) + (data.settings.socialInsRateEmployer || 0) + (data.settings.healthInsRateEmployer || 0) + (data.settings.unemploymentInsRateEmployer || 0) + (data.settings.tradeUnionRateEmployer || 0)).toFixed(1)}%`, 'Tổng quỹ lương đóng bảo hiểm'],
 
     // V. Thuế TNCN & Giảm trừ gia cảnh
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Giảm trừ gia cảnh bản thân (VNĐ/tháng)', String(data.settings.personalDeduction), '15,500,000 đ/tháng theo luật Thuế TNCN'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Giảm trừ 1 người phụ thuộc (VNĐ/tháng)', String(data.settings.dependentDeduction), '6,200,000 đ/tháng/người theo luật Thuế TNCN'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Định mức ăn ca / ngày (VNĐ/bữa)', String(data.settings.standardMealPerDay), 'Đơn vị tính suất ăn thực tế'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Mức tiền ăn trưa khoán tối đa miễn thuế (VNĐ/tháng)', String(data.settings.monthlyMealFlatRate), '1,200,000 đ/tháng'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế làm thêm giờ (OT)', exRules.otExemptMode, 'differential_only: Miễn phần vượt mức | fully_exempt: Miễn 100% | fully_taxable: Tính thuế'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần giờ làm thêm / tháng miễn thuế (Giờ)', String(exRules.otMonthlyHoursCap ?? 40), '40 giờ/tháng theo Bộ luật Lao động'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần giờ làm thêm / năm miễn thuế (Giờ)', String(exRules.otYearlyHoursCap ?? 200), '200 giờ/năm theo Bộ luật Lao động'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Giảm trừ gia cảnh bản thân (VNĐ/tháng)', String(data.settings.personalDeduction ?? 0), 'Mức giảm trừ bản thân'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Giảm trừ 1 người phụ thuộc (VNĐ/tháng)', String(data.settings.dependentDeduction ?? 0), 'Mức giảm trừ NPT'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Định mức ăn ca / ngày (VNĐ/bữa)', String(data.settings.standardMealPerDay ?? 0), 'Đơn vị tính suất ăn thực tế'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Mức tiền ăn trưa khoán tối đa miễn thuế (VNĐ/tháng)', String(data.settings.monthlyMealFlatRate ?? 0), 'Định mức ăn ca miễn thuế'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế làm thêm giờ (OT)', exRules.otExemptMode || 'differential_only', 'differential_only: Miễn phần vượt mức | fully_exempt: Miễn 100% | fully_taxable: Tính thuế'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần giờ làm thêm / tháng miễn thuế (Giờ)', String(exRules.otMonthlyHoursCap ?? 0), 'Trần giờ OT tháng'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần giờ làm thêm / năm miễn thuế (Giờ)', String(exRules.otYearlyHoursCap ?? 0), 'Trần giờ OT năm'],
     ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Vượt trần giờ làm thêm tính thuế 100%', String(exRules.otCapExceededTaxable ?? true), 'Tự động tính thuế toàn bộ phần vượt trần'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế ăn ca tiền mặt', exRules.mealExemptMode, 'capped: Khống chế trần | fully_exempt: Miễn toàn bộ | fully_taxable: Tính thuế'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần miễn thuế ăn ca tiền mặt (VNĐ/tháng)', String(exRules.mealExemptMonthlyCap ?? 1200000), '1,200,000 đ/tháng'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế trang phục', exRules.uniformExemptMode, 'capped: Tối đa 5tr/năm (~416,667 đ/tháng)'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần miễn thuế trang phục (VNĐ/tháng)', String(exRules.uniformExemptMonthlyCap ?? 416667), '416,667 đ/tháng'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế điện thoại & liên lạc', exRules.phoneExemptMode, 'Theo quy chế khoán chi nội bộ'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế xăng xe & công tác', exRules.travelExemptMode, 'Theo quy chế khoán chi nội bộ'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế ăn ca tiền mặt', exRules.mealExemptMode || 'capped', 'capped: Khống chế trần | fully_exempt: Miễn toàn bộ | fully_taxable: Tính thuế'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần miễn thuế ăn ca tiền mặt (VNĐ/tháng)', String(exRules.mealExemptMonthlyCap ?? 0), 'Trần ăn ca tiền mặt'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế trang phục', exRules.uniformExemptMode || 'capped', 'capped: Giới hạn năm | fully_exempt: Miễn 100%'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Trần miễn thuế trang phục (VNĐ/tháng)', String(exRules.uniformExemptMonthlyCap ?? 0), 'Trần trang phục/tháng'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế điện thoại & liên lạc', exRules.phoneExemptMode || 'company_policy', 'Theo quy chế khoán chi nội bộ'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Quy định miễn thuế xăng xe & công tác', exRules.travelExemptMode || 'company_policy', 'Theo quy chế khoán chi nội bộ'],
     ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Phương thức tính thuế mặc định', data.settings.defaultTaxMethod || 'progressive', 'progressive: Lũy tiến | withholding_resident: Khấu trừ %'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Tỷ lệ khấu trừ tại nguồn cư trú (%)', `${data.settings.taxWithholdingRateResident ?? 10}%`, 'Mặc định 10% theo Thông tư 111'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Ngưỡng chi trả khấu trừ tại nguồn (VNĐ/lần)', String(data.settings.taxWithholdingThreshold ?? 5000000), 'Mức chi trả từ ngưỡng trở lên khấu trừ tại nguồn'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Thuế suất cá nhân không cư trú (%)', `${data.settings.taxWithholdingRateNonResident ?? 20}%`, 'Mặc định 20% theo Luật Thuế TNCN'],
-    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Căn cứ pháp lý / Ghi chú quy định', exRules.legalNote || 'Luật Thuế TNCN & Nghị định hướng dẫn thi hành', ''],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Tỷ lệ khấu trừ tại nguồn cư trú (%)', `${data.settings.taxWithholdingRateResident ?? 0}%`, 'Khấu trừ tại nguồn cư trú'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Ngưỡng chi trả khấu trừ tại nguồn (VNĐ/lần)', String(data.settings.taxWithholdingThreshold ?? 0), 'Mức chi trả từ ngưỡng trở lên khấu trừ tại nguồn'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Thuế suất cá nhân không cư trú (%)', `${data.settings.taxWithholdingRateNonResident ?? 0}%`, 'Thuế suất cá nhân không cư trú'],
+    ['V. THUẾ TNCN & GIẢM TRỪ GIA CẢNH', 'Căn cứ pháp lý / Ghi chú quy định', exRules.legalNote || '', ''],
 
     // VI. Thống kê danh mục hệ thống
     ['VI. TỔNG QUAN DANH MỤC HỆ THỐNG', 'Số lượng phòng ban trong danh mục', String(data.settings.departments.length), 'Xem chi tiết tab DanhMuc_PhongBan'],
     ['VI. TỔNG QUAN DANH MỤC HỆ THỐNG', 'Số lượng chức vụ trong danh mục', String(data.settings.positions.length), 'Xem chi tiết tab DanhMuc_ChucVu'],
     ['VI. TỔNG QUAN DANH MỤC HỆ THỐNG', 'Số lượng ngày nghỉ lễ tết trong năm', String(data.settings.holidays.length), 'Xem chi tiết tab NgayNghi_LeTet'],
-    ['VI. TỔNG QUAN DANH MỤC HỆ THỐNG', 'Số bậc thuế lũy tiến từng phần', String((data.settings.taxBrackets || DEFAULT_TAX_BRACKETS).length), 'Xem chi tiết tab BieuThue_TNCN']
+    ['VI. TỔNG QUAN DANH MỤC HỆ THỐNG', 'Số bậc thuế lũy tiến từng phần', String((data.settings.taxBrackets || []).length), 'Xem chi tiết tab BieuThue_TNCN']
   ];
 
   // 3.2 Sheet DanhMuc_PhongBan (Đồng bộ toàn bộ danh mục phòng ban có thể chỉnh sửa)
@@ -598,9 +600,7 @@ export const exportDataToGoogleSheets = async (
   ];
 
   // 3.5 Sheet BieuThue_TNCN (Đồng bộ biểu thuế lũy tiến từng phần)
-  const taxBrackets = data.settings.taxBrackets && data.settings.taxBrackets.length > 0
-    ? data.settings.taxBrackets
-    : DEFAULT_TAX_BRACKETS;
+  const taxBrackets = data.settings.taxBrackets || [];
   const taxBracketHeader = [
     'Bậc Thuế',
     'Tên Bậc',
@@ -1412,7 +1412,7 @@ export const exportDataToGoogleSheets = async (
     all_weekends: 'T7 + CN: Nghỉ cả T7 & CN',
     custom: 'Tự thiết lập số ngày công'
   };
-  const activeYear = data.settings.currentYear || 2026;
+  const activeYear = data.settings.currentYear || new Date().getFullYear();
   const monthKeySet = new Set<string>();
   Object.keys(data.settings.monthlyStandardConfigs || {}).forEach(k => {
     const norm = normalizeToMonthKey(k);
@@ -1422,8 +1422,10 @@ export const exportDataToGoogleSheets = async (
     const norm = normalizeToMonthKey(k);
     if (norm) monthKeySet.add(norm);
   });
-  for (let m = 1; m <= 12; m++) {
-    monthKeySet.add(`${activeYear}-${String(m).padStart(2, '0')}`);
+  if (monthKeySet.size > 0 || (data.settings.standardWorkDays || 0) > 0 || (data.settings.holidays || []).length > 0) {
+    for (let m = 1; m <= 12; m++) {
+      monthKeySet.add(`${activeYear}-${String(m).padStart(2, '0')}`);
+    }
   }
   const sortedMonthKeys = Array.from(monthKeySet).sort((a, b) => a.localeCompare(b));
   const monthlyStandardHeader = [
@@ -1564,11 +1566,95 @@ export const exportDataToGoogleSheets = async (
       p.name || '',
       normalizeToMonthKey(p.fromMonth) || p.fromMonth || '',
       p.toMonth ? (normalizeToMonthKey(p.toMonth) || p.toMonth) : '',
-      `OT trần ${p.rules?.otMonthlyHoursCap ?? 40}h/tháng & ${p.rules?.otYearlyHoursCap ?? 200}h/năm • Ăn ca ${(p.rules?.mealExemptMonthlyCap ?? 1200000).toLocaleString('vi-VN')}đ`,
+      `OT trần ${p.rules?.otMonthlyHoursCap ?? 0}h/tháng & ${p.rules?.otYearlyHoursCap ?? 0}h/năm • Ăn ca ${(p.rules?.mealExemptMonthlyCap ?? 0).toLocaleString('vi-VN')}đ`,
       JSON.stringify({ rules: p.rules }),
       p.note || '',
       p.id
     ])
+  ];
+
+  // 3.17 Sheet TuyChon_ThueTNCN_Thang (Đồng bộ Phương thức tính thuế TNCN, Giảm trừ khác & Trạng thái lương từng tháng)
+  const monthlyTaxOptionHeader = [
+    'Tháng (YYYY-MM)',
+    'Mã NV',
+    'Họ và Tên',
+    'Phương Thức Tính Thuế TNCN',
+    'Giảm Trừ Khác (VNĐ)',
+    'Ghi Chú Giảm Trừ Khác',
+    'Trạng Thái Thanh Toán',
+    'Key',
+    'ID Nhân Viên'
+  ];
+  const monthlyOptionKeys = new Set<string>([
+    ...Object.keys(data.settings.monthlyEmployeeTaxMethods || {}),
+    ...Object.keys(data.settings.monthlyOtherTaxDeductions || {}),
+    ...Object.keys(data.settings.monthlyPayrollStatuses || {})
+  ]);
+  const monthlyTaxOptionRows: string[][] = [
+    monthlyTaxOptionHeader,
+    ...Array.from(monthlyOptionKeys)
+      .sort()
+      .map(key => {
+        const underscoreIdx = key.indexOf('_');
+        const mKey = underscoreIdx > 0 ? key.slice(0, underscoreIdx) : '';
+        const empId = underscoreIdx > 0 ? key.slice(underscoreIdx + 1) : '';
+        const emp = empCodeMap.get(empId);
+        const method = data.settings.monthlyEmployeeTaxMethods?.[key] || '';
+        const otherDed = data.settings.monthlyOtherTaxDeductions?.[key];
+        const payStatus = data.settings.monthlyPayrollStatuses?.[key] || '';
+        return [
+          mKey,
+          emp?.employeeCode || empId,
+          emp?.fullName || '',
+          method,
+          otherDed ? String(otherDed.amount || 0) : '',
+          otherDed?.note || '',
+          payStatus,
+          key,
+          empId
+        ];
+      })
+  ];
+
+  // 3.18 Sheet NhatKy_HoatDong (Nhật ký theo dõi quá trình thực hiện của tất cả tài khoản)
+  const activityLogHeader = [
+    'Thời Gian (ISO)',
+    'Thời Gian Thực Hiện',
+    'Tài Khoản',
+    'Tên Người Thực Hiện',
+    'Vai Trò',
+    'Email Google',
+    'Phân Hệ',
+    'Hành Động',
+    'Nội Dung Thực Hiện',
+    'Chi Tiết',
+    'ID'
+  ];
+  const activityLogRows: string[][] = [
+    activityLogHeader,
+    ...(data.activityLogs || [])
+      .slice()
+      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+      .slice(0, 2000)
+      .map(log => {
+        let displayTime = log.timestamp;
+        try {
+          displayTime = new Date(log.timestamp).toLocaleString('vi-VN');
+        } catch (_) {}
+        return [
+          log.timestamp,
+          displayTime,
+          log.username,
+          log.userDisplayName,
+          log.userRole,
+          log.googleEmail || '',
+          log.module,
+          log.action,
+          log.summary,
+          log.details || '',
+          log.id
+        ];
+      })
   ];
 
   // 6. Gửi toàn bộ các bảng dữ liệu bằng API values:batchUpdate duy nhất với valueInputOption: 'RAW'
@@ -1593,6 +1679,8 @@ export const exportDataToGoogleSheets = async (
     { range: 'NgayCongChuan_Thang!A1', values: monthlyStandardRows },
     { range: 'CauHinh_TyLeBHXH!A1', values: insuranceRatePeriodRows },
     { range: 'CauHinh_LuongThue_ThoiDiem!A1', values: payrollTaxPeriodRows },
+    { range: 'TuyChon_ThueTNCN_Thang!A1', values: monthlyTaxOptionRows },
+    { range: 'NhatKy_HoatDong!A1', values: activityLogRows },
     ...(data.users && data.users.length > 0 ? [{ range: 'TaiKhoan_NguoiDung!A1', values: userRows }] : [])
   ];
 
@@ -1652,7 +1740,7 @@ export const createEmptyCompanyData = (newCompany: NewCompanyInput): FullPayroll
   const currentMonth = newCompany.currentMonth || (new Date().getMonth() + 1);
 
   const cleanSettings: SystemSettings = {
-    ...initialSettings,
+    ...EMPTY_SETTINGS,
     companyName: newCompany.companyName,
     taxCode: newCompany.taxCode || '',
     directorName: newCompany.directorName || '',
@@ -1662,31 +1750,23 @@ export const createEmptyCompanyData = (newCompany: NewCompanyInput): FullPayroll
     phoneNumber: newCompany.phoneNumber || '',
     currentYear,
     currentMonth,
-    standardWorkDays: 24,
-    departments: [
-      { id: 'dep-bgd', code: 'BGD', name: 'Ban Giám Đốc', managerName: newCompany.directorName || '', description: 'Quản trị điều hành chung' },
-      { id: 'dep-kt', code: 'PKT', name: 'Phòng Kế Toán - Tài Chính', managerName: newCompany.chiefAccountantName || '', description: 'Kế toán tài chính, bảng lương' },
-      { id: 'dep-ns', code: 'PNS', name: 'Phòng Nhân Sự', managerName: '', description: 'Tuyển dụng, đào tạo và chấm công' },
-      { id: 'dep-kd', code: 'PKD', name: 'Phòng Kinh Doanh', managerName: '', description: 'Phát triển khách hàng & thị trường' },
-      { id: 'dep-sx', code: 'PSX', name: 'Bộ Phận Vận Hành / Sản Xuất', managerName: '', description: 'Sản xuất và vận hành trực tiếp' }
-    ],
-    positions: [
-      { id: 'pos-gd', code: 'GD', name: 'Giám Đốc', responsibilityAllowance: 0 },
-      { id: 'pos-ktt', code: 'KTT', name: 'Kế Toán Trưởng', responsibilityAllowance: 0 },
-      { id: 'pos-tp', code: 'TP', name: 'Trưởng Phòng', responsibilityAllowance: 0 },
-      { id: 'pos-nv', code: 'NV', name: 'Nhân Viên', responsibilityAllowance: 0 },
-      { id: 'pos-cn', code: 'CN', name: 'Công Nhân', responsibilityAllowance: 0 }
-    ],
-    holidays: initialSettings.holidays || [],
+    departments: [],
+    positions: [],
+    holidays: [],
+    allowanceCatalog: [],
+    monthlyStandardConfigs: {},
     monthlyPolicyConfigs: {},
-    insuranceRatePeriods: initialSettings.insuranceRatePeriods || [],
+    monthlyEmployeeTaxMethods: {},
+    monthlyOtherTaxDeductions: {},
+    monthlyPayrollStatuses: {},
+    insuranceRatePeriods: [],
     otRatePeriods: [],
     familyDeductionPeriods: [],
     taxBracketPeriods: [],
     taxWithholdingPeriods: [],
     taxExemptionPeriods: [],
-    taxBrackets: DEFAULT_TAX_BRACKETS,
-    taxExemptionRules: DEFAULT_TAX_EXEMPTION_RULES
+    taxBrackets: [],
+    taxExemptionRules: { ...EMPTY_SETTINGS.taxExemptionRules! }
   };
 
   return {
@@ -1697,7 +1777,8 @@ export const createEmptyCompanyData = (newCompany: NewCompanyInput): FullPayroll
     mealRegistrations: [],
     specialAllowances: [],
     timekeepings: [],
-    payrolls: []
+    payrolls: [],
+    activityLogs: []
   };
 };
 
@@ -1937,18 +2018,26 @@ export const importFullDataFromGoogleSheets = async (
         .trim();
     };
 
-    // Khởi tạo baseSettings sạch từ cấu hình mặc định (tuyệt đối không lấy cache localStorage của DB khác)
+    // Khởi tạo baseSettings hoàn toàn trống (tuyệt đối không lấy dữ liệu mẫu hay cache của DB khác)
     const baseSettings: SystemSettings = {
-      ...initialSettings,
-      companyName: '',
-      taxCode: '',
-      address: '',
-      phoneNumber: '',
-      directorName: '',
-      chiefAccountantName: '',
-      reportPreparerName: '',
+      ...EMPTY_SETTINGS,
+      departments: [],
+      positions: [],
+      holidays: [],
+      allowanceCatalog: [],
+      taxBrackets: [],
+      insuranceRatePeriods: [],
+      otRatePeriods: [],
+      familyDeductionPeriods: [],
+      taxBracketPeriods: [],
+      taxWithholdingPeriods: [],
+      taxExemptionPeriods: [],
       monthlyStandardConfigs: {},
-      monthlyPolicyConfigs: {}
+      monthlyPolicyConfigs: {},
+      monthlyEmployeeTaxMethods: {},
+      monthlyOtherTaxDeductions: {},
+      monthlyPayrollStatuses: {},
+      taxExemptionRules: { ...EMPTY_SETTINGS.taxExemptionRules! }
     };
 
     if (sRows && sRows.length > 1) {
@@ -2055,7 +2144,7 @@ export const importFullDataFromGoogleSheets = async (
 
       const importedSettings: SystemSettings = {
         ...baseSettings,
-        companyName: getStringVal(['tên đơn vị / doanh nghiệp', 'tên đơn vị', 'tên công ty', 'doanh nghiệp', 'company', 'company name'], baseSettings.companyName) || initialSettings.companyName,
+        companyName: getStringVal(['tên đơn vị / doanh nghiệp', 'tên đơn vị', 'tên công ty', 'doanh nghiệp', 'company', 'company name'], baseSettings.companyName),
         taxCode: getStringVal(['mã số thuế (mst)', 'mã số thuế', 'mst', 'tax code', 'tax id'], baseSettings.taxCode),
         address: resolvedAddress,
         phoneNumber: resolvedPhone,
@@ -2072,10 +2161,10 @@ export const importFullDataFromGoogleSheets = async (
         defaultSalaryBasis: (settingsMap.get(cleanKey('hình thức tính lương mặc định')) as SalaryCalculationBasis) || baseSettings.defaultSalaryBasis,
 
         // Tỷ lệ OT
-        otWeekdayRate: parsePercent('tỷ lệ làm thêm ngày thường', baseSettings.otWeekdayRate * 100) / 100,
-        otWeekendRate: parsePercent('tỷ lệ làm thêm ngày nghỉ tuần (cn)', baseSettings.otWeekendRate * 100) / 100,
-        otHolidayRate: parsePercent('tỷ lệ làm thêm ngày lễ, tết, nghỉ có lương', baseSettings.otHolidayRate * 100) / 100,
-        otNightBonusRate: parsePercent('phụ cấp làm thêm ban đêm', baseSettings.otNightBonusRate * 100) / 100,
+        otWeekdayRate: parsePercent('tỷ lệ làm thêm ngày thường', (baseSettings.otWeekdayRate ?? 0) * 100) / 100,
+        otWeekendRate: parsePercent('tỷ lệ làm thêm ngày nghỉ tuần (cn)', (baseSettings.otWeekendRate ?? 0) * 100) / 100,
+        otHolidayRate: parsePercent('tỷ lệ làm thêm ngày lễ, tết, nghỉ có lương', (baseSettings.otHolidayRate ?? 0) * 100) / 100,
+        otNightBonusRate: parsePercent('phụ cấp làm thêm ban đêm', (baseSettings.otNightBonusRate ?? 0) * 100) / 100,
 
         // Tỷ lệ BHXH NLĐ
         socialInsRateEmployee: parsePercent('tỷ lệ bhxh nlđ', baseSettings.socialInsRateEmployee),
@@ -2094,21 +2183,21 @@ export const importFullDataFromGoogleSheets = async (
         standardMealPerDay: parseNumber('định mức ăn ca / ngày (vnđ/bữa)', parseNumber('định mức ăn ca / ngày (vnđ)', baseSettings.standardMealPerDay)),
         monthlyMealFlatRate: parseNumber('mức tiền ăn trưa khoán tối đa miễn thuế (vnđ/tháng)', parseNumber('mức tiền ăn trưa khoán tối đa miễn thuế (vnđ)', baseSettings.monthlyMealFlatRate)),
         defaultTaxMethod: (settingsMap.get(cleanKey('phương thức tính thuế mặc định')) as TaxCalculationMethod) || baseSettings.defaultTaxMethod || 'progressive',
-        taxWithholdingRateResident: parsePercent('tỷ lệ khấu trừ tại nguồn cư trú (%)', baseSettings.taxWithholdingRateResident ?? 10),
-        taxWithholdingThreshold: parseNumber('ngưỡng chi trả khấu trừ tại nguồn (vnđ/lần)', baseSettings.taxWithholdingThreshold ?? 5000000),
-        taxWithholdingRateNonResident: parsePercent('thuế suất cá nhân không cư trú (%)', baseSettings.taxWithholdingRateNonResident ?? 20),
+        taxWithholdingRateResident: parsePercent('tỷ lệ khấu trừ tại nguồn cư trú (%)', baseSettings.taxWithholdingRateResident ?? 0),
+        taxWithholdingThreshold: parseNumber('ngưỡng chi trả khấu trừ tại nguồn (vnđ/lần)', baseSettings.taxWithholdingThreshold ?? 0),
+        taxWithholdingRateNonResident: parsePercent('thuế suất cá nhân không cư trú (%)', baseSettings.taxWithholdingRateNonResident ?? 0),
 
         // Tax exemption rules
         taxExemptionRules: {
-          ...(baseSettings.taxExemptionRules || DEFAULT_TAX_EXEMPTION_RULES),
+          ...(baseSettings.taxExemptionRules || EMPTY_SETTINGS.taxExemptionRules!),
           otExemptMode: (settingsMap.get(cleanKey('quy định miễn thuế làm thêm giờ (ot)')) as any) || 'differential_only',
-          otMonthlyHoursCap: parseNumber('trần giờ làm thêm / tháng miễn thuế (giờ)', 40),
-          otYearlyHoursCap: parseNumber('trần giờ làm thêm / năm miễn thuế (giờ)', 200),
+          otMonthlyHoursCap: parseNumber('trần giờ làm thêm / tháng miễn thuế (giờ)', baseSettings.taxExemptionRules?.otMonthlyHoursCap ?? 0),
+          otYearlyHoursCap: parseNumber('trần giờ làm thêm / năm miễn thuế (giờ)', baseSettings.taxExemptionRules?.otYearlyHoursCap ?? 0),
           mealExemptMode: (settingsMap.get(cleanKey('quy định miễn thuế ăn ca tiền mặt')) as any) || 'capped',
-          mealExemptMonthlyCap: parseNumber('trần miễn thuế ăn ca tiền mặt (vnđ/tháng)', 1200000),
+          mealExemptMonthlyCap: parseNumber('trần miễn thuế ăn ca tiền mặt (vnđ/tháng)', baseSettings.taxExemptionRules?.mealExemptMonthlyCap ?? 0),
           uniformExemptMode: (settingsMap.get(cleanKey('quy định miễn thuế trang phục')) as any) || 'capped',
-          uniformExemptMonthlyCap: parseNumber('trần miễn thuế trang phục (vnđ/tháng)', 416667),
-          legalNote: settingsMap.get(cleanKey('căn cứ pháp lý / ghi chú quy định')) || baseSettings.taxExemptionRules?.legalNote
+          uniformExemptMonthlyCap: parseNumber('trần miễn thuế trang phục (vnđ/tháng)', baseSettings.taxExemptionRules?.uniformExemptMonthlyCap ?? 0),
+          legalNote: settingsMap.get(cleanKey('căn cứ pháp lý / ghi chú quy định')) || ''
         }
       };
 
@@ -2118,9 +2207,28 @@ export const importFullDataFromGoogleSheets = async (
     console.warn('Lỗi đọc HeThong_CaiDat:', err);
   }
 
-  // Khởi tạo settings fallback nếu chưa có
+  // Khởi tạo settings trống nếu chưa có (tuyệt đối không điền dữ liệu mẫu)
   if (!result.settings) {
-    result.settings = { ...initialSettings };
+    result.settings = {
+      ...EMPTY_SETTINGS,
+      departments: [],
+      positions: [],
+      holidays: [],
+      allowanceCatalog: [],
+      taxBrackets: [],
+      insuranceRatePeriods: [],
+      otRatePeriods: [],
+      familyDeductionPeriods: [],
+      taxBracketPeriods: [],
+      taxWithholdingPeriods: [],
+      taxExemptionPeriods: [],
+      monthlyStandardConfigs: {},
+      monthlyPolicyConfigs: {},
+      monthlyEmployeeTaxMethods: {},
+      monthlyOtherTaxDeductions: {},
+      monthlyPayrollStatuses: {},
+      taxExemptionRules: { ...EMPTY_SETTINGS.taxExemptionRules! }
+    };
   }
 
   // 2. Đọc Danh Mục Phòng Ban (DanhMuc_PhongBan)
@@ -2395,6 +2503,52 @@ export const importFullDataFromGoogleSheets = async (
     console.warn('Lỗi đọc CauHinh_LuongThue_ThoiDiem:', err);
   }
 
+  // 5a-4. Đọc Tùy Chọn Thuế TNCN & Trạng Thái Lương Theo Tháng (TuyChon_ThueTNCN_Thang)
+  try {
+    const optRows = await fetchValues('TuyChon_ThueTNCN_Thang!A1:I3000');
+    if (optRows.length > 1) {
+      const taxMethods: Record<string, TaxCalculationMethod> = {};
+      const otherDeductions: Record<string, { amount: number; note?: string }> = {};
+      const payrollStatuses: Record<string, PaymentStatus> = {};
+
+      for (const r of optRows.slice(1)) {
+        if (!r || (!r[7] && !(r[0] && r[8]))) continue;
+        const mKey = normalizeToMonthKey(String(r[0] || '').trim()) || String(r[0] || '').trim();
+        const empId = String(r[8] || '').trim();
+        const compositeKey = String(r[7] || (mKey && empId ? `${mKey}_${empId}` : '')).trim();
+        if (!compositeKey) continue;
+
+        const methodRaw = String(r[3] || '').trim() as TaxCalculationMethod;
+        if (
+          methodRaw === 'progressive' ||
+          methodRaw === 'withholding_resident' ||
+          methodRaw === 'withholding_request' ||
+          methodRaw === 'withholding_non_resident'
+        ) {
+          taxMethods[compositeKey] = methodRaw;
+        }
+
+        const dedAmtStr = String(r[4] || '').trim();
+        const dedNote = String(r[5] || '').trim();
+        if (dedAmtStr !== '' || dedNote !== '') {
+          const dedAmt = Number(dedAmtStr.replace(/[^\d.-]/g, '')) || 0;
+          otherDeductions[compositeKey] = { amount: dedAmt, note: dedNote };
+        }
+
+        const payStatusRaw = String(r[6] || '').trim() as PaymentStatus;
+        if (payStatusRaw === 'draft' || payStatusRaw === 'approved' || payStatusRaw === 'paid') {
+          payrollStatuses[compositeKey] = payStatusRaw;
+        }
+      }
+
+      result.settings.monthlyEmployeeTaxMethods = taxMethods;
+      result.settings.monthlyOtherTaxDeductions = otherDeductions;
+      result.settings.monthlyPayrollStatuses = payrollStatuses;
+    }
+  } catch (err) {
+    console.warn('Lỗi đọc TuyChon_ThueTNCN_Thang:', err);
+  }
+
   // 5b. Đọc Danh Mục Các Khoản Phụ Cấp (DanhMuc_PhuCap)
   try {
     const rawCatRows = await fetchValues('DanhMuc_PhuCap!A1:I500');
@@ -2422,15 +2576,15 @@ export const importFullDataFromGoogleSheets = async (
     console.warn('Lỗi đọc DanhMuc_PhuCap:', err);
   }
 
-  // Đảm bảo danh mục phòng ban & chức vụ luôn là mảng hợp lệ
-  if (!Array.isArray(result.settings.departments) || result.settings.departments.length === 0) {
-    result.settings.departments = initialSettings.departments;
+  // Đảm bảo các danh mục luôn là mảng hợp lệ (giữ nguyên [] nếu cơ sở dữ liệu trống)
+  if (!Array.isArray(result.settings.departments)) {
+    result.settings.departments = [];
   }
-  if (!Array.isArray(result.settings.positions) || result.settings.positions.length === 0) {
-    result.settings.positions = initialSettings.positions;
+  if (!Array.isArray(result.settings.positions)) {
+    result.settings.positions = [];
   }
   if (!Array.isArray(result.settings.allowanceCatalog)) {
-    result.settings.allowanceCatalog = initialSettings.allowanceCatalog || [];
+    result.settings.allowanceCatalog = [];
   }
 
   // Tạo map tra cứu phòng ban & chức vụ cho danh sách nhân viên
@@ -2438,8 +2592,8 @@ export const importFullDataFromGoogleSheets = async (
   const depCodeToId = new Map((result.settings.departments || []).map(d => [d.code.toLowerCase(), d.id]));
   const posNameToId = new Map((result.settings.positions || []).map(p => [p.name.toLowerCase(), p.id]));
   const posCodeToId = new Map((result.settings.positions || []).map(p => [p.code.toLowerCase(), p.id]));
-  const defaultDepId = result.settings.departments[0]?.id || 'dep-kt';
-  const defaultPosId = result.settings.positions[0]?.id || 'pos-nv';
+  const defaultDepId = result.settings.departments[0]?.id || '';
+  const defaultPosId = result.settings.positions[0]?.id || '';
 
   // 6. Đọc danh sách nhân viên (DanhSach_NhanVien)
   result.employees = [];
@@ -3219,6 +3373,38 @@ export const importFullDataFromGoogleSheets = async (
     console.warn('Lỗi đọc TaiKhoan_NguoiDung:', err);
   }
 
+  // 14. Đọc Nhật Ký Hoạt Động (NhatKy_HoatDong)
+  result.activityLogs = [];
+  try {
+    const logRows = await fetchValues('NhatKy_HoatDong!A2:K3000');
+    if (logRows.length > 0) {
+      result.activityLogs = logRows
+        .filter(r => r && (r[0] || r[10]))
+        .map((r, idx): ActivityLogEntry => {
+          const rawRole = String(r[4] || 'employee').trim().toLowerCase();
+          const userRole: UserRole =
+            rawRole === 'admin' || rawRole === 'accountant' || rawRole === 'payroll' || rawRole === 'employee'
+              ? (rawRole as UserRole)
+              : 'employee';
+          return {
+            id: r[10] ? String(r[10]).trim() : `log-imp-${idx + 1}`,
+            timestamp: String(r[0] || new Date().toISOString()).trim(),
+            username: String(r[2] || '').trim(),
+            userDisplayName: String(r[3] || r[2] || '').trim(),
+            userRole,
+            googleEmail: r[5] ? String(r[5]).trim() : undefined,
+            module: String(r[6] || 'Hệ thống').trim(),
+            action: String(r[7] || 'Thao tác').trim(),
+            summary: String(r[8] || '').trim(),
+            details: r[9] ? String(r[9]).trim() : undefined
+          };
+        })
+        .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+    }
+  } catch (err) {
+    console.warn('Lỗi đọc NhatKy_HoatDong:', err);
+  }
+
   // Đọc thời điểm cập nhật gần nhất từ Drive metadata & đánh dấu đã nạp xong
   try {
     const meta = await fetchDriveFileMeta(cleanId);
@@ -3325,6 +3511,18 @@ export const mergeTwoWayPayrollData = (
       ...(remoteData.settings.monthlyPolicyConfigs || {}),
       ...(localData.settings.monthlyPolicyConfigs || {})
     };
+    mergedSettings.monthlyEmployeeTaxMethods = {
+      ...(remoteData.settings.monthlyEmployeeTaxMethods || {}),
+      ...(localData.settings.monthlyEmployeeTaxMethods || {})
+    };
+    mergedSettings.monthlyOtherTaxDeductions = {
+      ...(remoteData.settings.monthlyOtherTaxDeductions || {}),
+      ...(localData.settings.monthlyOtherTaxDeductions || {})
+    };
+    mergedSettings.monthlyPayrollStatuses = {
+      ...(remoteData.settings.monthlyPayrollStatuses || {}),
+      ...(localData.settings.monthlyPayrollStatuses || {})
+    };
     mergedSettings.insuranceRatePeriods = mergeByKey(
       localData.settings.insuranceRatePeriods || [],
       remoteData.settings.insuranceRatePeriods,
@@ -3405,6 +3603,12 @@ export const mergeTwoWayPayrollData = (
     u => u.username.toLowerCase(),
     u => u.id
   );
+  const logMerge = mergeByKey(
+    localData.activityLogs || [],
+    remoteData.activityLogs,
+    l => l.id,
+    l => l.id
+  );
 
   return {
     mergedData: {
@@ -3416,7 +3620,8 @@ export const mergeTwoWayPayrollData = (
       specialAllowances: allowMerge.merged,
       timekeepings: tkMerge.merged,
       payrolls: localData.payrolls,
-      users: userMerge.merged
+      users: userMerge.merged,
+      activityLogs: logMerge.merged.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
     },
     addedFromRemote: {
       employees: empMerge.addedCount,

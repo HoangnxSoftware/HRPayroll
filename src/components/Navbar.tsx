@@ -8,7 +8,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   ArrowUpDown,
-  AlertCircle
+  AlertCircle,
+  RefreshCw
 } from 'lucide-react';
 import { SystemSettings, GoogleSyncState, Employee } from '../types';
 import { useAuthRole } from '../context/AuthRoleContext';
@@ -99,11 +100,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h1 className="font-extrabold text-slate-900 text-sm sm:text-base leading-tight truncate">
-                  {settings.companyName}
+                  {settings.companyName || 'Chưa thiết lập tên đơn vị'}
                 </h1>
-                <span className="hidden sm:inline-block px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-full shrink-0">
-                  MST: {settings.taxCode}
-                </span>
+                {settings.taxCode && (
+                  <span className="hidden sm:inline-block px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded-full shrink-0">
+                    MST: {settings.taxCode}
+                  </span>
+                )}
               </div>
               <div className="text-[11px] text-slate-500 hidden md:block truncate">
                 Phần mềm Quản lý Tiền lương &amp; Nhân sự Doanh nghiệp
@@ -115,12 +118,13 @@ export const Navbar: React.FC<NavbarProps> = ({
         {/* Right: Controls & Security Role */}
         <div className="flex items-center gap-2 sm:gap-3">
           {/* Month / Year selector */}
-          <div className="flex items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold text-slate-700">
+          <div className={`flex items-center bg-slate-100 p-1 rounded-xl text-xs font-semibold text-slate-700 ${!isDataHydrated ? 'opacity-45 pointer-events-none select-none' : ''}`}>
             <Calendar className="w-3.5 h-3.5 text-slate-500 ml-1.5 mr-1" />
             <select
+              disabled={!isDataHydrated}
               value={settings.currentMonth}
               onChange={e => onMonthChange(Number(e.target.value), settings.currentYear)}
-              className="bg-transparent border-none text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pr-1"
+              className="bg-transparent border-none text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pr-1 disabled:cursor-not-allowed"
             >
               {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
                 <option key={m} value={m}>
@@ -130,6 +134,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </select>
             <span className="text-slate-400">/</span>
             <select
+              disabled={!isDataHydrated}
               value={settings.currentYear}
               onChange={e => {
                 if (e.target.value === 'custom') {
@@ -145,7 +150,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 }
                 onMonthChange(settings.currentMonth, Number(e.target.value));
               }}
-              className="bg-transparent border-none text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pl-1"
+              className="bg-transparent border-none text-xs font-bold text-slate-900 focus:outline-none cursor-pointer pl-1 disabled:cursor-not-allowed"
             >
               {getAvailableYears(settings.currentYear).map(y => (
                 <option key={y} value={y}>
@@ -187,6 +192,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <Lock className="w-3.5 h-3.5 text-red-600" />
               ) : !isDataHydrated ? (
                 <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+              ) : syncState.isSyncing ? (
+                <RefreshCw className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
               ) : syncState.isConnected ? (
                 <ArrowUpDown className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
@@ -197,11 +204,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                   ? 'Dữ liệu mẫu (Khóa sync)'
                   : !isDataHydrated
                     ? 'Chưa nạp xong dữ liệu'
-                    : !syncState.isConnected
-                      ? 'Kết nối lại Drive'
-                      : syncState.hasUnsyncedChanges
-                        ? 'Đồng bộ 2 chiều'
-                        : syncState.spreadsheetName || 'Đã đồng bộ 2 chiều'}
+                    : syncState.isSyncing
+                      ? 'Đang tự động đồng bộ...'
+                      : !syncState.isConnected
+                        ? 'Kết nối lại Drive'
+                        : syncState.hasUnsyncedChanges
+                          ? 'Đồng bộ 2 chiều'
+                          : syncState.spreadsheetName || 'Đã đồng bộ 2 chiều'}
               </span>
               <span
                 className={`w-2 h-2 rounded-full ${
@@ -209,9 +218,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                     ? 'bg-red-500 ring-2 ring-red-200'
                     : !isDataHydrated || !syncState.isConnected
                       ? 'bg-rose-500 animate-pulse'
-                      : syncState.hasUnsyncedChanges
-                        ? 'bg-amber-500 animate-pulse'
-                        : 'bg-emerald-500'
+                      : syncState.isSyncing
+                        ? 'bg-sky-500 animate-ping'
+                        : syncState.hasUnsyncedChanges
+                          ? 'bg-amber-500 animate-pulse'
+                          : 'bg-emerald-500'
                 }`}
               ></span>
             </button>

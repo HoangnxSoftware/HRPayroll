@@ -5,65 +5,79 @@ import {
   InsuranceRecord, 
   MealRegistration, 
   SpecialAllowance, 
-  TimekeepingRecord 
+  TimekeepingRecord,
+  ActivityLogEntry
 } from '../types';
-import { 
-  INITIAL_SETTINGS, 
-  INITIAL_EMPLOYEES, 
-  INITIAL_DEPENDENTS, 
-  INITIAL_INSURANCES, 
-  INITIAL_MEAL_REGISTRATIONS, 
-  INITIAL_SPECIAL_ALLOWANCES, 
-  INITIAL_TIMEKEEPINGS 
-} from '../data/initialData';
+import { EMPTY_SETTINGS } from '../data/initialData';
 
 /**
- * Đảm bảo cài đặt hệ thống (SystemSettings) luôn luôn đầy đủ các trường bắt buộc,
- * đặc biệt là danh mục phòng ban (departments) và chức vụ (positions), biểu thuế.
- * Tuyệt đối không bao giờ trả về null/undefined hoặc thiếu mảng.
+ * Đảm bảo cài đặt hệ thống (SystemSettings) luôn đúng kiểu dữ liệu,
+ * KHÔNG bao giờ tự động điền dữ liệu mẫu (phòng ban, chức vụ, ngày lễ, mức lương, biểu thuế...)
+ * khi cơ sở dữ liệu trống hoặc chưa được thiết lập.
  */
 export function sanitizeSettings(incoming?: Partial<SystemSettings> | null): SystemSettings {
   if (!incoming || typeof incoming !== 'object') {
-    return { ...INITIAL_SETTINGS };
+    return {
+      ...EMPTY_SETTINGS,
+      monthlyStandardConfigs: {},
+      monthlyPolicyConfigs: {},
+      monthlyEmployeeTaxMethods: {},
+      monthlyOtherTaxDeductions: {},
+      monthlyPayrollStatuses: {},
+      departments: [],
+      positions: [],
+      holidays: [],
+      allowanceCatalog: [],
+      taxBrackets: [],
+      insuranceRatePeriods: [],
+      otRatePeriods: [],
+      familyDeductionPeriods: [],
+      taxBracketPeriods: [],
+      taxWithholdingPeriods: [],
+      taxExemptionPeriods: [],
+      taxExemptionRules: { ...EMPTY_SETTINGS.taxExemptionRules! }
+    };
   }
 
-  const base = { ...INITIAL_SETTINGS, ...incoming };
+  const base: SystemSettings = {
+    ...EMPTY_SETTINGS,
+    ...incoming
+  };
 
-  // Đảm bảo departments là mảng hợp lệ và không rỗng
-  if (!Array.isArray(base.departments) || base.departments.length === 0) {
-    base.departments = INITIAL_SETTINGS.departments;
+  if (!Array.isArray(base.departments)) {
+    base.departments = [];
   }
-
-  // Đảm bảo positions là mảng hợp lệ và không rỗng
-  if (!Array.isArray(base.positions) || base.positions.length === 0) {
-    base.positions = INITIAL_SETTINGS.positions;
+  if (!Array.isArray(base.positions)) {
+    base.positions = [];
   }
-
-  // Đảm bảo holidays là mảng hợp lệ
   if (!Array.isArray(base.holidays)) {
-    base.holidays = INITIAL_SETTINGS.holidays || [];
+    base.holidays = [];
   }
-
-  // Đảm bảo taxBrackets là mảng hợp lệ và không rỗng
-  if (!Array.isArray(base.taxBrackets) || base.taxBrackets.length === 0) {
-    base.taxBrackets = INITIAL_SETTINGS.taxBrackets;
+  if (!Array.isArray(base.taxBrackets)) {
+    base.taxBrackets = [];
   }
-
-  // Đảm bảo danh mục các khoản phụ cấp đặc thù luôn là mảng hợp lệ
   if (!Array.isArray(base.allowanceCatalog)) {
-    base.allowanceCatalog = INITIAL_SETTINGS.allowanceCatalog || [];
+    base.allowanceCatalog = [];
   }
 
-  // Đảm bảo monthlyStandardConfigs & monthlyPolicyConfigs là object hợp lệ
   if (!base.monthlyStandardConfigs || typeof base.monthlyStandardConfigs !== 'object') {
-    base.monthlyStandardConfigs = INITIAL_SETTINGS.monthlyStandardConfigs;
+    base.monthlyStandardConfigs = {};
   }
   if (!base.monthlyPolicyConfigs || typeof base.monthlyPolicyConfigs !== 'object') {
-    base.monthlyPolicyConfigs = INITIAL_SETTINGS.monthlyPolicyConfigs || {};
+    base.monthlyPolicyConfigs = {};
+  }
+  if (!base.monthlyEmployeeTaxMethods || typeof base.monthlyEmployeeTaxMethods !== 'object') {
+    base.monthlyEmployeeTaxMethods = {};
+  }
+  if (!base.monthlyOtherTaxDeductions || typeof base.monthlyOtherTaxDeductions !== 'object') {
+    base.monthlyOtherTaxDeductions = {};
+  }
+  if (!base.monthlyPayrollStatuses || typeof base.monthlyPayrollStatuses !== 'object') {
+    base.monthlyPayrollStatuses = {};
   }
 
   if (!Array.isArray(base.insuranceRatePeriods)) {
-    base.insuranceRatePeriods = INITIAL_SETTINGS.insuranceRatePeriods || [];
+    base.insuranceRatePeriods = [];
   }
   if (!Array.isArray(base.otRatePeriods)) {
     base.otRatePeriods = [];
@@ -81,24 +95,22 @@ export function sanitizeSettings(incoming?: Partial<SystemSettings> | null): Sys
     base.taxExemptionPeriods = [];
   }
 
-  // Đảm bảo taxExemptionRules là object hợp lệ
   if (!base.taxExemptionRules || typeof base.taxExemptionRules !== 'object') {
-    base.taxExemptionRules = INITIAL_SETTINGS.taxExemptionRules;
+    base.taxExemptionRules = { ...EMPTY_SETTINGS.taxExemptionRules! };
   }
 
-  if (!base.companyName || !base.companyName.trim()) {
-    base.companyName = INITIAL_SETTINGS.companyName;
+  if (typeof base.companyName !== 'string') {
+    base.companyName = '';
   }
 
   if (typeof base.currentMonth !== 'number' || base.currentMonth < 1 || base.currentMonth > 12) {
-    base.currentMonth = INITIAL_SETTINGS.currentMonth || 9;
+    base.currentMonth = new Date().getMonth() + 1;
   }
 
-  if (typeof base.currentYear !== 'number' || base.currentYear < 2000) {
-    base.currentYear = INITIAL_SETTINGS.currentYear || 2026;
+  if (typeof base.currentYear !== 'number' || base.currentYear < 1990) {
+    base.currentYear = new Date().getFullYear();
   }
 
-  // Đặt chế độ bật Tự động lưu cấu hình khi thay đổi là mặc định
   if (base.autoSaveSettings === undefined) {
     base.autoSaveSettings = true;
   }
@@ -107,61 +119,71 @@ export function sanitizeSettings(incoming?: Partial<SystemSettings> | null): Sys
 }
 
 /**
- * Đảm bảo danh sách nhân viên luôn là mảng hợp lệ
+ * Đảm bảo danh sách nhân viên luôn là mảng hợp lệ (không tự điền dữ liệu mẫu)
  */
 export function sanitizeEmployees(incoming?: any): Employee[] {
   if (!Array.isArray(incoming)) {
-    return INITIAL_EMPLOYEES;
+    return [];
   }
   return incoming.filter(e => e && typeof e === 'object' && e.id && e.fullName);
 }
 
 /**
- * Đảm bảo danh sách người phụ thuộc luôn là mảng hợp lệ
+ * Đảm bảo danh sách người phụ thuộc luôn là mảng hợp lệ (không tự điền dữ liệu mẫu)
  */
 export function sanitizeDependents(incoming?: any): Dependent[] {
   if (!Array.isArray(incoming)) {
-    return INITIAL_DEPENDENTS;
+    return [];
   }
   return incoming.filter(d => d && typeof d === 'object' && d.id);
 }
 
 /**
- * Đảm bảo danh sách bảo hiểm luôn là mảng hợp lệ
+ * Đảm bảo danh sách bảo hiểm luôn là mảng hợp lệ (không tự điền dữ liệu mẫu)
  */
 export function sanitizeInsurances(incoming?: any): InsuranceRecord[] {
   if (!Array.isArray(incoming)) {
-    return INITIAL_INSURANCES;
+    return [];
   }
   return incoming.filter(i => i && typeof i === 'object' && i.id);
 }
 
 /**
- * Đảm bảo danh sách ăn ca luôn là mảng hợp lệ
+ * Đảm bảo danh sách ăn ca luôn là mảng hợp lệ (không tự điền dữ liệu mẫu)
  */
 export function sanitizeMealRegistrations(incoming?: any): MealRegistration[] {
   if (!Array.isArray(incoming)) {
-    return INITIAL_MEAL_REGISTRATIONS;
+    return [];
   }
   return incoming.filter(m => m && typeof m === 'object' && m.id);
 }
 
 /**
- * Đảm bảo danh sách phụ cấp đặc thù luôn là mảng hợp lệ
+ * Đảm bảo danh sách phụ cấp đặc thù luôn là mảng hợp lệ (không tự điền dữ liệu mẫu)
  */
 export function sanitizeSpecialAllowances(incoming?: any): SpecialAllowance[] {
   if (!Array.isArray(incoming)) {
-    return INITIAL_SPECIAL_ALLOWANCES;
+    return [];
   }
   return incoming.filter(a => a && typeof a === 'object' && a.id);
 }
 
 /**
- * Đảm bảo danh sách chấm công luôn là mảng hợp lệ
+ * Đảm bảo danh sách chấm công luôn là mảng hợp lệ (không tự điền dữ liệu mẫu)
  */
 export function sanitizeTimekeepings(incoming?: any): TimekeepingRecord[] {
   if (!Array.isArray(incoming)) {
-    return INITIAL_TIMEKEEPINGS;
+    return [];
   }
   return incoming.filter(t => t && typeof t === 'object' && t.id);
+}
+
+/**
+ * Đảm bảo danh sách nhật ký hoạt động luôn là mảng hợp lệ
+ */
+export function sanitizeActivityLogs(incoming?: any): ActivityLogEntry[] {
+  if (!Array.isArray(incoming)) {
+    return [];
+  }
+  return incoming.filter(l => l && typeof l === 'object' && l.id && l.timestamp);
 }

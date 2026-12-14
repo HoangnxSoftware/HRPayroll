@@ -1,13 +1,11 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import { 
   Receipt, 
   Download, 
   Printer, 
   Search, 
   Info, 
-  Sliders, 
   Filter, 
-  CheckCircle2, 
   ShieldCheck, 
   HelpCircle,
   TrendingDown,
@@ -32,7 +30,6 @@ import {
   Employee, 
   SystemSettings, 
   TaxBracket, 
-  TaxExemptionRules,
   TimekeepingRecord,
   InsuranceRecord,
   MealRegistration,
@@ -42,8 +39,6 @@ import {
 } from '../types';
 import { 
   formatVND, 
-  DEFAULT_TAX_BRACKETS, 
-  DEFAULT_TAX_EXEMPTION_RULES,
   calculateTaxBreakdown,
   calculateCombinedAnnualTaxReport,
   calculateEmployeePayroll,
@@ -51,7 +46,6 @@ import {
   getAvailableYears,
   getTaxBracketsForMonth,
   getTaxExemptionRulesForMonth,
-  getTaxWithholdingForMonth,
   getFamilyDeductionsForMonth,
   isEmployeeActiveInMonth
 } from '../utils/payrollCalculator';
@@ -60,7 +54,6 @@ import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintTaxReportModal } from '../components/PrintTaxReportModal';
 import { PrintAnnualTaxModal } from '../components/PrintAnnualTaxModal';
 import { PrintTaxBreakdownModal } from '../components/PrintTaxBreakdownModal';
-import { EditTaxBracketsModal } from '../components/EditTaxBracketsModal';
 import { EditTaxExemptionModal } from '../components/EditTaxExemptionModal';
 
 type TaxSortField = 'default_employee_order' | 'employeeCode' | 'fullName' | 'department' | 'tax';
@@ -108,7 +101,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
   }, [employees]);
   
   // Navigation tabs
-  const [activeTab, setActiveTab] = useState<'summary' | 'annual_tax' | 'taxable_breakdown' | 'withholding_settings'>('summary');
+  const [activeTab, setActiveTab] = useState<'summary' | 'annual_tax' | 'taxable_breakdown'>('summary');
   
   // Annual report target year
   const [annualTargetYear, setAnnualTargetYear] = useState<number>(settings.currentYear || 2026);
@@ -117,7 +110,6 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const [isPrintAnnualModalOpen, setIsPrintAnnualModalOpen] = useState(false);
   const [isBreakdownPrintOpen, setIsBreakdownPrintOpen] = useState(false);
-  const [isEditBracketsOpen, setIsEditBracketsOpen] = useState(false);
   const [isEditExemptionOpen, setIsEditExemptionOpen] = useState(false);
 
   // Month & Year state for Taxable & Exempt Income Breakdown tab (từng tháng)
@@ -143,10 +135,6 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
     () => getTaxExemptionRulesForMonth(settings, settings.currentYear, settings.currentMonth).rules,
     [settings]
   );
-  const effWithholding = useMemo(
-    () => getTaxWithholdingForMonth(settings, settings.currentYear, settings.currentMonth),
-    [settings]
-  );
   const effFamilyDed = useMemo(
     () => getFamilyDeductionsForMonth(settings, settings.currentYear, settings.currentMonth),
     [settings]
@@ -159,18 +147,6 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
     () => getFamilyDeductionsForMonth(settings, breakdownSelectedYear, breakdownSelectedMonth),
     [settings, breakdownSelectedYear, breakdownSelectedMonth]
   );
-
-  // Inline withholding config state for quick edit in tab 4
-  const [withholdingFormRate, setWithholdingFormRate] = useState<number>(effWithholding.taxWithholdingRateResident ?? 10);
-  const [withholdingFormThreshold, setWithholdingFormThreshold] = useState<number>(effWithholding.taxWithholdingThreshold ?? 5000000);
-  const [withholdingFormNonResidentRate, setWithholdingFormNonResidentRate] = useState<number>(effWithholding.taxWithholdingRateNonResident ?? 20);
-  const [saveWithholdingSuccess, setSaveWithholdingSuccess] = useState(false);
-
-  useEffect(() => {
-    setWithholdingFormRate(effWithholding.taxWithholdingRateResident ?? 10);
-    setWithholdingFormThreshold(effWithholding.taxWithholdingThreshold ?? 5000000);
-    setWithholdingFormNonResidentRate(effWithholding.taxWithholdingRateNonResident ?? 20);
-  }, [effWithholding]);
 
   const empMap = useMemo(() => new Map(employees.map(e => [e.id, e])), [employees]);
   const depMap = useMemo(() => new Map(settings.departments.map(d => [d.id, d.name])), [settings.departments]);
@@ -492,20 +468,6 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
     setOtherDeductionModal(null);
   };
 
-  // Save quick withholding settings
-  const handleSaveWithholdingSettings = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!onUpdateSettings) return;
-    onUpdateSettings({
-      ...settings,
-      taxWithholdingRateResident: withholdingFormRate,
-      taxWithholdingThreshold: withholdingFormThreshold,
-      taxWithholdingRateNonResident: withholdingFormNonResidentRate
-    });
-    setSaveWithholdingSuccess(true);
-    setTimeout(() => setSaveWithholdingSuccess(false), 3000);
-  };
-
   const handleExportMonthlyExcel = () => {
     exportTaxReportToExcel(filteredPayrolls, employees, settings, `${settings.currentMonth}_${settings.currentYear}`);
   };
@@ -768,18 +730,6 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
         >
           <ShieldCheck className="w-4 h-4 text-emerald-600" />
           <span>Bóc Tách Thu Nhập Chịu Thuế vs Miễn Thuế</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab('withholding_settings')}
-          className={`px-4 py-2.5 font-bold rounded-t-xl transition-all cursor-pointer flex items-center gap-2 border-t border-x shrink-0 ${
-            activeTab === 'withholding_settings'
-              ? 'bg-white text-indigo-700 border-slate-200 border-b-transparent shadow-xs -mb-[1px]'
-              : 'bg-slate-100 text-slate-600 border-transparent hover:text-slate-900 hover:bg-slate-200'
-          }`}
-        >
-          <Percent className="w-4 h-4 text-indigo-600" />
-          <span>Cấu Hình Biểu Lũy Tiến & Khấu Trừ % Tại Nguồn</span>
         </button>
       </div>
 
@@ -1617,181 +1567,6 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* TAB 4: WITHHOLDING TAX CONFIGURATION & PROGRESSIVE BRACKETS (5 BRACKETS)   */}
-      {/* ========================================================================= */}
-      {activeTab === 'withholding_settings' && (
-        <div className="space-y-6">
-          {/* Card 1: Cấu hình Phương thức khấu trừ % thuế tại nguồn */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2.5 bg-amber-100 text-amber-800 rounded-xl">
-                  <Percent className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Cấu Hình Phương Thức Khấu Trừ % Thuế Tại Nguồn (Luật Thuế TNCN Hiện Hành)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Áp dụng cho người lao động thời vụ, vãng lai, hợp đồng dưới 3 tháng hoặc cá nhân không cư trú
-                  </p>
-                </div>
-              </div>
-              <span className="px-3 py-1 bg-amber-100 text-amber-900 rounded-full font-bold text-xs border border-amber-300">
-                Áp dụng T{settings.currentMonth}/{settings.currentYear}: {effWithholding.taxWithholdingRateResident ?? 10}%
-              </span>
-            </div>
-
-            <form onSubmit={handleSaveWithholdingSettings} className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5 text-xs">
-                {/* 1. Tỷ lệ % khấu trừ tại nguồn */}
-                <div className="space-y-1.5 p-4 rounded-xl border border-amber-200 bg-amber-50/30">
-                  <label className="block font-bold text-slate-900">
-                    1. Tỷ Lệ Khấu Trừ Tại Nguồn Cư Trú (%) *
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      disabled={!canEditSettings}
-                      value={withholdingFormRate}
-                      onChange={e => setWithholdingFormRate(Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-black text-amber-900 bg-white focus:ring-2 focus:ring-amber-500 outline-none text-base"
-                    />
-                    <span className="text-sm font-bold text-slate-700">%</span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 leading-normal">
-                    Mặc định là <strong>10%</strong>. Khấu trừ trực tiếp trước khi chi trả thu nhập cho cá nhân cư trú không ký HĐLĐ hoặc ký dưới 03 tháng.
-                  </p>
-                </div>
-
-                {/* 2. Mức chi trả từ 5 triệu trở lên */}
-                <div className="space-y-1.5 p-4 rounded-xl border border-amber-200 bg-amber-50/30">
-                  <label className="block font-bold text-slate-900">
-                    2. Ngưỡng Chi Trả Áp Dụng Khấu Trừ (VNĐ/lần) *
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={500000}
-                    disabled={!canEditSettings}
-                    value={withholdingFormThreshold}
-                    onChange={e => setWithholdingFormThreshold(Number(e.target.value))}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-black text-amber-900 bg-white focus:ring-2 focus:ring-amber-500 outline-none text-base"
-                  />
-                  <p className="text-[11px] text-slate-600 leading-normal">
-                    Quy định: Mức chi trả từ <strong>5.000.000 đồng/lần trở lên</strong> thì khấu trừ 10%. Dưới 5.000.000 đồng/lần chỉ khấu trừ khi cá nhân có yêu cầu.
-                  </p>
-                </div>
-
-                {/* 3. Cá nhân không cư trú: 20% */}
-                <div className="space-y-1.5 p-4 rounded-xl border border-rose-200 bg-rose-50/30">
-                  <label className="block font-bold text-slate-900">
-                    3. Thuế Suất Cá Nhân Không Cư Trú (%) *
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      disabled={!canEditSettings}
-                      value={withholdingFormNonResidentRate}
-                      onChange={e => setWithholdingFormNonResidentRate(Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-black text-rose-900 bg-white focus:ring-2 focus:ring-rose-500 outline-none text-base"
-                    />
-                    <span className="text-sm font-bold text-slate-700">%</span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 leading-normal">
-                    Quy định: Áp dụng mức thuế suất cố định <strong>20%</strong> trên thu nhập từ tiền lương, tiền công đối với cá nhân không cư trú.
-                  </p>
-                </div>
-              </div>
-
-              {/* Callout box: Legal Explanation */}
-              <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-xs space-y-1.5">
-                <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                  <span>Quy Định Pháp Luật Hiện Hành Về Khấu Trừ Thuế TNCN Tại Nguồn:</span>
-                </div>
-                <ul className="list-disc list-inside space-y-1 text-slate-700 pl-1 text-[11px]">
-                  <li>
-                    <strong>Không ký hợp đồng lao động hoặc ký dưới 03 tháng:</strong> Mức chi trả từ <strong>5.000.000 đồng/lần trở lên</strong>: Khấu trừ theo tỷ lệ 10% trước khi trả thu nhập. Dưới 5.000.000 đồng/lần: Chỉ khấu trừ 10% khi cá nhân có yêu cầu.
-                  </li>
-                  <li>
-                    <strong>Cá nhân không cư trú:</strong> Áp dụng mức thuế suất cố định <strong>20%</strong> trên thu nhập từ tiền lương, tiền công.
-                  </li>
-                  <li>
-                    <strong>Đồng bộ tức thì:</strong> Trong <em>Bảng tổng hợp kê khai thuế TNCN của từng tháng</em>, người dùng có thể lựa chọn chuyển đổi Phương Thức Tính Thuế TNCN cho từng người lao động (Theo Biểu lũy tiến hoặc Khấu trừ % tại nguồn). Bảng lương và kê khai thuế sẽ tự động tính toán lại ngay lập tức.
-                  </li>
-                </ul>
-              </div>
-
-              {canEditSettings && (
-                <div className="flex justify-end gap-3 pt-2">
-                  {saveWithholdingSuccess && (
-                    <span className="text-emerald-700 font-bold text-xs flex items-center gap-1">
-                      <CheckCircle2 className="w-4 h-4" /> Đã lưu cấu hình khấu trừ tại nguồn!
-                    </span>
-                  )}
-                  <button
-                    type="submit"
-                    className="px-5 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
-                  >
-                    Lưu Cấu Hình Khấu Trừ % Tại Nguồn
-                  </button>
-                </div>
-              )}
-            </form>
-          </div>
-
-          {/* Card 2: Biểu thuế lũy tiến từng phần 5 bậc */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2.5 bg-indigo-100 text-indigo-700 rounded-xl">
-                  <Sliders className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Biểu Thuế Lũy Tiến Từng Phần ({activeBrackets.length} Bậc)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Áp dụng cho cá nhân cư trú ký hợp đồng lao động từ 03 tháng trở lên
-                  </p>
-                </div>
-              </div>
-              {canEditSettings && (
-                <button
-                  onClick={() => setIsEditBracketsOpen(true)}
-                  className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer flex items-center gap-1.5"
-                >
-                  <Sliders className="w-4 h-4" />
-                  <span>Chỉnh Sửa Biểu Thuế 5 Bậc</span>
-                </button>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-              {activeBrackets.map(b => (
-                <div key={b.bracket} className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/30 text-center space-y-1">
-                  <div className="font-extrabold text-indigo-950 text-sm">{b.name}</div>
-                  <div className="text-2xl font-black text-indigo-700 font-mono">
-                    {b.rate > 1 ? b.rate : Math.round(b.rate * 100)}%
-                  </div>
-                  <div className="text-[11px] text-slate-600 font-medium">
-                    {b.description}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* MODALS */}
       {/* Modal In Bảng Kê Khai Thuế Tháng */}
       <PrintTaxReportModal
@@ -1824,20 +1599,6 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
         annualRecords={filteredAnnualRecords}
         settings={settings}
         year={annualTargetYear}
-      />
-
-      {/* Modal Sửa Biểu Thuế Lũy Tiến */}
-      <EditTaxBracketsModal
-        key={`tax-brackets-${isEditBracketsOpen}-${settings.currentYear}-${settings.currentMonth}`}
-        isOpen={isEditBracketsOpen}
-        onClose={() => setIsEditBracketsOpen(false)}
-        settings={settings}
-        payrolls={payrolls}
-        onSave={(updated) => {
-          if (onUpdateSettings) {
-            onUpdateSettings({ ...settings, taxBrackets: updated });
-          }
-        }}
       />
 
       {/* Modal Sửa Thiết Lập Miễn Thuế */}

@@ -47,6 +47,7 @@ interface GoogleSyncModalProps {
     importedData: Partial<FullPayrollData> & { remoteModifiedTime?: string | null },
     spreadsheetInfo?: { id: string; name?: string | null; modifiedTime?: string | null }
   ) => void;
+  onLogActivity?: (module: string, action: string, summary: string, details?: string) => void;
 }
 
 export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
@@ -56,7 +57,8 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
   setSyncState,
   payrollData,
   deletedIds,
-  onDataImported
+  onDataImported,
+  onLogActivity
 }) => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
@@ -223,6 +225,12 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
           syncSuccess: true,
           syncMessage: `Đã đồng bộ ${res.totalUpdatedCells} ô dữ liệu vào ${nowStr}`
         }));
+        onLogActivity?.(
+          'Google Sheets / Drive',
+          'Đồng bộ đẩy lên',
+          `Đẩy thủ công toàn bộ dữ liệu lên Google Sheets (${res.totalUpdatedCells} ô)`,
+          syncState.spreadsheetName || syncState.spreadsheetId || undefined
+        );
         setActionMessage(`Đẩy dữ liệu lên Google Sheets thành công! (${res.totalUpdatedCells} ô dữ liệu đã cập nhật)`);
       } catch (err: any) {
         console.error('Export error:', err);
@@ -315,6 +323,12 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
             syncSuccess: true,
             syncMessage: `Đồng bộ 2 chiều thành công (${res.totalUpdatedCells} ô) lúc ${nowStr}`
           }));
+          onLogActivity?.(
+            'Google Sheets / Drive',
+            'Đồng bộ 2 chiều',
+            `Đồng bộ 2 chiều thành công (nhận ${totalPulled} bản ghi mới, cập nhật ${res.totalUpdatedCells} ô)`,
+            syncState.spreadsheetName || syncState.spreadsheetId || undefined
+          );
           setActionMessage(
             `Đồng bộ 2 chiều thành công! (Đã nhận thêm ${totalPulled} bản ghi từ Sheets và cập nhật ${res.totalUpdatedCells} ô dữ liệu)`
           );
@@ -373,6 +387,12 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
           syncSuccess: true,
           syncMessage: `Đã nạp dữ liệu từ Google Sheets lúc ${nowStr}`
         }));
+        onLogActivity?.(
+          'Google Sheets / Drive',
+          'Nạp dữ liệu',
+          `Tải lại toàn bộ dữ liệu từ Google Sheets về phần mềm`,
+          syncState.spreadsheetName || syncState.spreadsheetId || undefined
+        );
         setActionMessage('Nạp dữ liệu từ Google Sheets thành công! Đã mở khóa đồng bộ và làm việc.');
       } catch (err: any) {
         console.error('Import error:', err);

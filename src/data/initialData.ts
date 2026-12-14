@@ -959,6 +959,85 @@ export const initialUsers: AppUser[] = [
   }
 ];
 
+export const EMPTY_SETTINGS: SystemSettings = {
+  companyName: '',
+  directorName: '',
+  chiefAccountantName: '',
+  reportPreparerName: '',
+  address: '',
+  taxCode: '',
+  phoneNumber: '',
+
+  currentYear: new Date().getFullYear(),
+  currentMonth: new Date().getMonth() + 1,
+
+  standardWorkDays: 0,
+  standardWorkHoursPerDay: 8,
+  defaultSalaryBasis: 'monthly',
+  fixedDaysOffPolicy: 'sundays_and_half_saturdays',
+  monthlyStandardConfigs: {},
+  monthlyPolicyConfigs: {},
+
+  otWeekdayRate: 0,
+  otWeekendRate: 0,
+  otHolidayRate: 0,
+  otNightBonusRate: 0,
+
+  personalDeduction: 0,
+  dependentDeduction: 0,
+
+  socialInsRateEmployee: 0,
+  healthInsRateEmployee: 0,
+  unemploymentInsRateEmployee: 0,
+
+  socialInsRateEmployer: 0,
+  healthInsRateEmployer: 0,
+  unemploymentInsRateEmployer: 0,
+  tradeUnionRateEmployer: 0,
+
+  insuranceRatePeriods: [],
+  otRatePeriods: [],
+  familyDeductionPeriods: [],
+  taxBracketPeriods: [],
+  taxWithholdingPeriods: [],
+  taxExemptionPeriods: [],
+
+  standardMealPerDay: 0,
+  monthlyMealFlatRate: 0,
+
+  departments: [],
+  positions: [],
+  holidays: [],
+  allowanceCatalog: [],
+
+  taxBrackets: [],
+  taxWithholdingRateResident: 0,
+  taxWithholdingThreshold: 0,
+  taxWithholdingRateNonResident: 0,
+  defaultTaxMethod: 'progressive',
+  monthlyEmployeeTaxMethods: {},
+  monthlyOtherTaxDeductions: {},
+  monthlyPayrollStatuses: {},
+
+  taxExemptionRules: {
+    otExemptMode: 'differential_only',
+    otMonthlyHoursCap: 0,
+    otYearlyHoursCap: 0,
+    otCapExceededTaxable: true,
+    mealExemptMode: 'capped',
+    mealExemptMonthlyCap: 0,
+    uniformExemptMode: 'capped',
+    uniformExemptMonthlyCap: 0,
+    phoneExemptMode: 'company_policy',
+    phoneExemptMonthlyCap: 0,
+    travelExemptMode: 'company_policy',
+    travelExemptMonthlyCap: 0,
+    legalNote: ''
+  },
+
+  autoSaveSettings: true
+};
+
 export const INITIAL_SETTINGS = initialSettings;
 export const INITIAL_EMPLOYEES = initialEmployees;
 export const INITIAL_DEPENDENTS = initialDependents;

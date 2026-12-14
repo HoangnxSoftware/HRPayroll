@@ -117,6 +117,9 @@ export interface SystemSettings {
   // Các khoản giảm trừ tính thuế TNCN khác từng tháng (từ thiện, nhân đạo, khuyến học, hưu trí tự nguyện...)
   monthlyOtherTaxDeductions?: Record<string, { amount: number; note?: string }>; // Key: `${monthKey}_${employeeId}`
 
+  // Trạng thái thanh toán bảng lương từng tháng theo nhân viên
+  monthlyPayrollStatuses?: Record<string, PaymentStatus>; // Key: `${monthKey}_${employeeId}`
+
   // Thiết lập thu nhập miễn thuế / không được miễn thuế TNCN (Tăng ca, Ăn ca tiền mặt, Trang phục, Điện thoại...)
   taxExemptionRules?: TaxExemptionRules;
 
@@ -597,6 +600,7 @@ export interface RolePermissions {
   canSyncGoogleSheets: boolean;
   canEditSettings: boolean;
   canManageUsers: boolean;
+  canViewActivityLogs?: boolean;
 }
 
 export interface AppUser {
@@ -630,3 +634,17 @@ export interface GoogleSyncState {
   lastRemoteModifiedTime?: string | null; // Thời điểm cập nhật gần nhất trên Drive
   hasUnsyncedChanges?: boolean; // Có thay đổi cục bộ chưa đẩy lên Google Sheets
 }
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string; // ISO string
+  username: string;
+  userDisplayName: string;
+  userRole: UserRole;
+  googleEmail?: string;
+  module: string; // Ví dụ: 'Hệ thống', 'Nhân sự', 'Chấm công', 'Bảng lương', 'Thuế TNCN', 'BHXH', 'Tài khoản'
+  action: string; // Ví dụ: 'Đăng nhập', 'Thêm mới', 'Cập nhật', 'Xóa', 'Đồng bộ'
+  summary: string;
+  details?: string;
+}
+

@@ -27,9 +27,10 @@ import { ConfirmModal } from '../components/ConfirmModal';
 
 interface UserManagementViewProps {
   employees: Employee[];
+  onLogActivity?: (action: string, summary: string, details?: string) => void;
 }
 
-export const UserManagementView: React.FC<UserManagementViewProps> = ({ employees }) => {
+export const UserManagementView: React.FC<UserManagementViewProps> = ({ employees, onLogActivity }) => {
   const { 
     users, 
     currentUser, 
@@ -142,11 +143,16 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
         employeeId: formData.role === 'employee' ? formData.employeeId : undefined,
         status: formData.status
       });
+      onLogActivity?.(
+        'Cập nhật',
+        `Cập nhật tài khoản @${formData.username.trim()}`,
+        `Họ tên: ${formData.name.trim()}, Vai trò: ${formData.role}, Trạng thái: ${formData.status}`
+      );
       showToast(`Đã cập nhật tài khoản "${formData.username}" thành công!`);
     } else {
       // Check duplicate username
       if (users.some(u => u.username.toLowerCase() === formData.username.trim().toLowerCase())) {
-        alert('Tên đăng nhập này đã tồn tại! Vui lòng chọn tên khác.');
+        showToast('Tên đăng nhập này đã tồn tại! Vui lòng chọn tên khác.');
         return;
       }
 
@@ -163,6 +169,11 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
       };
 
       addUser(newUser);
+      onLogActivity?.(
+        'Thêm mới',
+        `Thêm tài khoản mới @${newUser.username}`,
+        `Họ tên: ${newUser.name}, Vai trò: ${newUser.role}`
+      );
       showToast(`Đã thêm mới người dùng "${formData.name}" thành công!`);
     }
 
@@ -171,7 +182,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
 
   const handleToggleLock = (user: AppUser) => {
     if (user.id === currentUser?.id) {
-      alert('Không thể khóa tài khoản đang đăng nhập!');
+      showToast('Không thể khóa tài khoản đang đăng nhập!');
       return;
     }
     const newStatus = user.status === 'locked' ? 'active' : 'locked';
@@ -179,6 +190,11 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
       ...user,
       status: newStatus
     });
+    onLogActivity?.(
+      newStatus === 'locked' ? 'Khóa tài khoản' : 'Mở khóa tài khoản',
+      `${newStatus === 'locked' ? 'Khóa' : 'Mở khóa'} tài khoản @${user.username}`,
+      `Người dùng: ${user.name}`
+    );
     showToast(`Đã ${newStatus === 'locked' ? 'khóa' : 'mở khóa'} tài khoản "${user.username}"!`);
   };
 
@@ -195,8 +211,14 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
 
   const handleConfirmDeleteUser = () => {
     if (deleteConfirmModal.user) {
-      deleteUser(deleteConfirmModal.user.id);
-      showToast(`Đã xóa tài khoản "${deleteConfirmModal.user.username}" khỏi hệ thống!`);
+      const targetUser = deleteConfirmModal.user;
+      deleteUser(targetUser.id);
+      onLogActivity?.(
+        'Xóa',
+        `Xóa tài khoản @${targetUser.username}`,
+        `Họ tên: ${targetUser.name}, Vai trò: ${targetUser.role}`
+      );
+      showToast(`Đã xóa tài khoản "${targetUser.username}" khỏi hệ thống!`);
       setDeleteConfirmModal({ isOpen: false, user: null });
     }
   };
@@ -212,15 +234,21 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
   const handleConfirmResetPassword = (e: React.FormEvent) => {
     e.preventDefault();
     if (resetPwdModal.user && resetPwdModal.newPassword.trim()) {
-      const isAdmin = isAdminAccount(resetPwdModal.user);
+      const targetUser = resetPwdModal.user;
+      const isAdmin = isAdminAccount(targetUser);
       updateUser({
-        ...resetPwdModal.user,
+        ...targetUser,
         password: resetPwdModal.newPassword.trim()
       });
+      onLogActivity?.(
+        'Đổi mật khẩu',
+        `Đặt lại mật khẩu cho tài khoản @${targetUser.username}`,
+        `Người dùng: ${targetUser.name}`
+      );
       showToast(
         isAdmin
-          ? `Đã cập nhật mật khẩu mới cho tài khoản "${resetPwdModal.user.username}"!`
-          : `Đã đổi mật khẩu cho tài khoản "${resetPwdModal.user.username}" thành "${resetPwdModal.newPassword.trim()}"!`
+          ? `Đã cập nhật mật khẩu mới cho tài khoản "${targetUser.username}"!`
+          : `Đã đổi mật khẩu cho tài khoản "${targetUser.username}" thành "${resetPwdModal.newPassword.trim()}"!`
       );
       setResetPwdModal({ isOpen: false, user: null, newPassword: '123' });
     }
@@ -340,6 +368,14 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
       desc: 'Thêm/sửa tài khoản, phân quyền đăng nhập, đặt lại mật khẩu',
       admin: true,
       accountant: false,
+      payroll: false,
+      employee: false
+    },
+    {
+      module: '15. Nhật ký hoạt động hệ thống (Activity Log)',
+      desc: 'Theo dõi lịch sử đăng nhập, thay đổi dữ liệu và đồng bộ của các tài khoản',
+      admin: true,
+      accountant: true,
       payroll: false,
       employee: false
     }
@@ -512,7 +548,14 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({ employee
                           <div className="flex items-center justify-end gap-1">
                             {!isSelf && (
                               <button
-                                onClick={() => switchUser(u.id)}
+                                onClick={() => {
+                                  onLogActivity?.(
+                                    'Chuyển tài khoản',
+                                    `Chuyển phiên làm việc sang tài khoản @${u.username}`,
+                                    `Họ tên: ${u.name}, Vai trò: ${u.role}`
+                                  );
+                                  switchUser(u.id);
+                                }}
                                 className="p-1.5 text-purple-600 hover:bg-purple-50 rounded-lg cursor-pointer transition-colors"
                                 title="Chuyển ngay sang tài khoản này để kiểm thử"
                               >

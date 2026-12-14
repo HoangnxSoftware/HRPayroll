@@ -2111,7 +2111,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                 <label className="block font-semibold text-slate-700 mb-1">Số Ngày Công Chuẩn Tháng Này *</label>
                 <input
                   type="number"
-                  min={15}
+                  min={0}
                   max={31}
                   disabled={!canEditSettings}
                   value={formData.standardWorkDays}
@@ -2323,7 +2323,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     const currentStandardDays = formData.monthlyStandardConfigs?.[monthKey] ?? (
                       currentPolicy !== 'custom' 
                         ? calculateStandardDaysFromPolicy(standardConfigYear, month, currentPolicy, formData.holidays)
-                        : (isCurrent ? formData.standardWorkDays : 24)
+                        : (isCurrent ? formData.standardWorkDays : 0)
                     );
 
                     return (
@@ -3143,25 +3143,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100 shadow-2xs">
                       <div className="font-bold text-slate-700 text-[11px]">2. Ăn ca tiền mặt</div>
                       <div className="text-emerald-700 font-bold text-xs mt-0.5">
-                        {exRules.mealExemptMode === 'capped' && `Trần: ${formatVND(exRules.mealExemptMonthlyCap || 1200000)}`}
+                        {exRules.mealExemptMode === 'capped' && `Trần: ${formatVND(exRules.mealExemptMonthlyCap ?? 0)}`}
                         {exRules.mealExemptMode === 'fully_exempt' && 'Miễn toàn bộ tiền mặt'}
                         {exRules.mealExemptMode === 'fully_taxable' && 'Tính thuế toàn bộ'}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
-                        {exRules.mealExemptMode === 'capped' ? `Vượt ${formatVND(exRules.mealExemptMonthlyCap || 1200000)} sẽ tính thuế` : 'Theo quy chế'}
+                        {exRules.mealExemptMode === 'capped' ? `Vượt ${formatVND(exRules.mealExemptMonthlyCap ?? 0)} sẽ tính thuế` : 'Theo quy chế'}
                       </div>
                     </div>
 
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100 shadow-2xs">
                       <div className="font-bold text-slate-700 text-[11px]">3. Trang phục tiền mặt</div>
                       <div className="text-emerald-700 font-bold text-xs mt-0.5">
-                        {exRules.uniformExemptMode === 'capped' && `Trần: ${formatVND(exRules.uniformExemptMonthlyCap)}`}
+                        {exRules.uniformExemptMode === 'capped' && `Trần: ${formatVND(exRules.uniformExemptMonthlyCap ?? 0)}`}
                         {exRules.uniformExemptMode === 'fully_exempt' && 'Miễn toàn bộ'}
                         {exRules.uniformExemptMode === 'fully_taxable' && 'Tính thuế toàn bộ'}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5">
                         {exRules.uniformExemptMode === 'capped'
-                          ? `Tối đa ${formatVND(Math.round((exRules.uniformExemptMonthlyCap || 416667) * 12))}/năm`
+                          ? `Tối đa ${formatVND(Math.round((exRules.uniformExemptMonthlyCap ?? 0) * 12))}/năm`
                           : 'Theo quy chế'}
                       </div>
                     </div>
@@ -3169,10 +3169,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
                     <div className="bg-white p-2.5 rounded-lg border border-emerald-100 shadow-2xs">
                       <div className="font-bold text-slate-700 text-[11px]">4. Điện thoại & Xăng xe</div>
                       <div className="text-emerald-700 font-bold text-xs mt-0.5">
-                        {exRules.phoneExemptMode === 'company_policy' ? 'Theo quy chế khoán chi' : exRules.phoneExemptMode === 'capped' ? `Trần: ${formatVND(exRules.phoneExemptMonthlyCap || 0)}` : 'Tính thuế'}
+                        {exRules.phoneExemptMode === 'company_policy' ? 'Theo quy chế khoán chi' : exRules.phoneExemptMode === 'capped' ? `Trần: ${formatVND(exRules.phoneExemptMonthlyCap ?? 0)}` : 'Tính thuế'}
                       </div>
                       <div className="text-[10px] text-slate-400 mt-0.5 truncate" title={exRules.legalNote}>
-                        {exRules.legalNote || 'Khoán chi nội bộ'}
+                        {exRules.legalNote || 'Chưa thiết lập ghi chú'}
                       </div>
                     </div>
                   </div>
