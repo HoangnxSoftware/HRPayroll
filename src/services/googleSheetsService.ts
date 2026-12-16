@@ -74,26 +74,61 @@ export interface NewCompanyInput {
 }
 
 // Track which Google Spreadsheet has completed full download/hydration in the active runtime session
+export interface HydratedSnapshotMeta {
+  spreadsheetId: string;
+  hydratedAt: number;
+  complete: boolean;
+  employeeCount: number;
+  dependentCount: number;
+  timekeepingCount: number;
+  hasCompanyName: boolean;
+}
+
 let hydratedSpreadsheetId: string | null = null;
 let hydratedAtTimestamp: number | null = null;
+let hydratedSnapshot: HydratedSnapshotMeta | null = null;
 
-export const markSpreadsheetHydrated = (spreadsheetId: string | null, hydrated: boolean): void => {
+export const markSpreadsheetHydrated = (
+  spreadsheetId: string | null,
+  hydrated: boolean,
+  snapshot?: Partial<Omit<HydratedSnapshotMeta, 'spreadsheetId' | 'hydratedAt' | 'complete'>>
+): void => {
   if (!hydrated || !spreadsheetId) {
     hydratedSpreadsheetId = null;
     hydratedAtTimestamp = null;
+    hydratedSnapshot = null;
     return;
   }
-  hydratedSpreadsheetId = extractSpreadsheetId(spreadsheetId);
+  const cleanId = extractSpreadsheetId(spreadsheetId);
+  hydratedSpreadsheetId = cleanId;
   hydratedAtTimestamp = Date.now();
+  const prevSame = hydratedSnapshot && hydratedSnapshot.spreadsheetId === cleanId ? hydratedSnapshot : null;
+  hydratedSnapshot = {
+    spreadsheetId: cleanId,
+    hydratedAt: hydratedAtTimestamp,
+    complete: true,
+    employeeCount: snapshot?.employeeCount ?? prevSame?.employeeCount ?? 0,
+    dependentCount: snapshot?.dependentCount ?? prevSame?.dependentCount ?? 0,
+    timekeepingCount: snapshot?.timekeepingCount ?? prevSame?.timekeepingCount ?? 0,
+    hasCompanyName: snapshot?.hasCompanyName ?? prevSame?.hasCompanyName ?? false
+  };
 };
 
 export const isSpreadsheetHydrated = (spreadsheetId?: string | null): boolean => {
-  if (!hydratedSpreadsheetId || !hydratedAtTimestamp) return false;
+  if (!hydratedSpreadsheetId || !hydratedAtTimestamp || !hydratedSnapshot?.complete) return false;
   if (!spreadsheetId) return true;
   return hydratedSpreadsheetId === extractSpreadsheetId(spreadsheetId);
 };
 
 export const getHydratedSpreadsheetId = (): string | null => hydratedSpreadsheetId;
+
+export const getHydratedSnapshotMeta = (spreadsheetId?: string | null): HydratedSnapshotMeta | null => {
+  if (!hydratedSnapshot || !hydratedSnapshot.complete) return null;
+  if (spreadsheetId && hydratedSnapshot.spreadsheetId !== extractSpreadsheetId(spreadsheetId)) {
+    return null;
+  }
+  return hydratedSnapshot;
+};
 
 export const SHEET_NAMES = [
   'HeThong_CaiDat',
@@ -370,7 +405,7 @@ export const sanitizeValues = (rows: any[][]): string[][] => {
 export const exportDataToGoogleSheets = async (
   spreadsheetId: string,
   data: FullPayrollData,
-  options?: { allowInitialCreation?: boolean }
+  options?: { allowInitialCreation?: boolean; allowEmptyEmployeeOverwrite?: boolean }
 ): Promise<{ totalUpdatedCells: number; modifiedTime: string | null }> => {
   // Ngăn chặn đồng bộ khi đang ở chế độ Dữ liệu mẫu nội bộ để bảo vệ Google Sheets
   const isDemo = localStorage.getItem('payroll_is_demo_mode') === 'true';
@@ -386,6 +421,20 @@ export const exportDataToGoogleSheets = async (
   // Chặn đẩy dữ liệu nếu chưa nạp xong dữ liệu từ Google Sheets cho cơ sở dữ liệu này
   if (!options?.allowInitialCreation && !isSpreadsheetHydrated(cleanId)) {
     throw new Error('CHẶN ĐỒNG BỘ: Dữ liệu từ Google Sheets chưa được nạp xong. Hệ thống không cho phép đẩy dữ liệu lên khi chưa hoàn tất tải dữ liệu về.');
+  }
+
+  // Chặn ghi đè dữ liệu trống lên bảng tính vốn đang có nhân sự nếu không phải thao tác xóa chủ động
+  if (
+    !options?.allowInitialCreation &&
+    !options?.allowEmptyEmployeeOverwrite &&
+    hydratedSnapshot &&
+    hydratedSnapshot.spreadsheetId === cleanId &&
+    hydratedSnapshot.employeeCount > 0 &&
+    (data.employees?.length || 0) === 0
+  ) {
+    throw new Error(
+      `CHẶN GHI ĐÈ MẤT DỮ LIỆU: Bảng tính đang có ${hydratedSnapshot.employeeCount} nhân viên nhưng dữ liệu trên trình duyệt hiện có 0 nhân viên. Hệ thống đã chặn đẩy lên để bảo vệ dữ liệu gốc.`
+    );
   }
 
   const token = await getAccessToken();
@@ -1314,68 +1363,7 @@ export const exportDataToGoogleSheets = async (
     })
   ];
 
-  // 4. Xóa sạch dữ liệu cũ các tab để tránh ghi đè sót cột dòng
-  const clearRanges = SHEET_NAMES.map(name => `${name}!A1:ZZ5000`);
-  try {
-    await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}/values:batchClear`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          ranges: clearRanges
-        })
-      }
-    );
-  } catch (err) {
-    console.warn('Lưu ý khi xóa dữ liệu cũ:', err);
-  }
-
-  // 5. Thiết lập định dạng TEXT thuần túy cho toàn bộ các sheet trên Google Sheets bằng batchUpdate repeatCell
-  try {
-    const formatRequests: any[] = [];
-    for (const sheetName of SHEET_NAMES) {
-      const sheetId = existingSheetsMap.get(sheetName);
-      if (sheetId !== undefined) {
-        formatRequests.push({
-          repeatCell: {
-            range: {
-              sheetId: sheetId,
-              startRowIndex: 0,
-              startColumnIndex: 0
-            },
-            cell: {
-              userEnteredFormat: {
-                numberFormat: {
-                  type: 'TEXT'
-                }
-              }
-            },
-            fields: 'userEnteredFormat.numberFormat'
-          }
-        });
-      }
-    }
-
-    if (formatRequests.length > 0) {
-      await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}:batchUpdate`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ requests: formatRequests })
-        }
-      );
-    }
-  } catch (fmtErr) {
-    console.warn('Lưu ý thiết lập định dạng TEXT cho sheet:', fmtErr);
-  }
+  // 4. Chuẩn bị các bảng dữ liệu tiếp theo (lưu ý: chỉ xóa phần dòng thừa SAU KHI batchUpdate ghi thành công)
 
   // 3.13 Sheet TaiKhoan_NguoiDung (Đồng bộ tài khoản phần mềm & phân quyền, mật khẩu băm SHA-256)
   const userHeader = [
@@ -1716,6 +1704,76 @@ export const exportDataToGoogleSheets = async (
   }
 
   const batchResult = await batchRes.json();
+
+  // 7. Chỉ dọn phần dòng thừa bên dưới dữ liệu mới SAU KHI batchUpdate đã ghi thành công
+  // (Không bao giờ xóa trắng sheet trước khi ghi, và không xóa TaiKhoan_NguoiDung nếu không ghi)
+  const trailingClearRanges = updates
+    .map(u => {
+      const sheetName = u.range.split('!')[0];
+      const nextRow = Math.max(2, u.values.length + 1);
+      return `${sheetName}!A${nextRow}:ZZ5000`;
+    });
+
+  if (trailingClearRanges.length > 0) {
+    try {
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}/values:batchClear`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ ranges: trailingClearRanges })
+        }
+      );
+    } catch (clearErr) {
+      console.warn('Lưu ý dọn dòng thừa sau khi ghi:', clearErr);
+    }
+  }
+
+  // 8. Thiết lập định dạng TEXT thuần túy cho toàn bộ các sheet
+  try {
+    const formatRequests: any[] = [];
+    for (const sheetName of SHEET_NAMES) {
+      const sheetId = existingSheetsMap.get(sheetName);
+      if (sheetId !== undefined) {
+        formatRequests.push({
+          repeatCell: {
+            range: {
+              sheetId: sheetId,
+              startRowIndex: 0,
+              startColumnIndex: 0
+            },
+            cell: {
+              userEnteredFormat: {
+                numberFormat: {
+                  type: 'TEXT'
+                }
+              }
+            },
+            fields: 'userEnteredFormat.numberFormat'
+          }
+        });
+      }
+    }
+    if (formatRequests.length > 0) {
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ requests: formatRequests })
+        }
+      );
+    }
+  } catch (fmtErr) {
+    console.warn('Lưu ý thiết lập định dạng TEXT cho sheet:', fmtErr);
+  }
+
   let modifiedTime: string | null = null;
   try {
     const meta = await fetchDriveFileMeta(cleanId);
@@ -1724,10 +1782,165 @@ export const exportDataToGoogleSheets = async (
     modifiedTime = new Date().toISOString();
   }
 
-  markSpreadsheetHydrated(cleanId, true);
+  markSpreadsheetHydrated(cleanId, true, {
+    employeeCount: data.employees?.length || 0,
+    dependentCount: data.dependents?.length || 0,
+    timekeepingCount: data.timekeepings?.length || 0,
+    hasCompanyName: Boolean(data.settings?.companyName?.trim())
+  });
 
   return {
     totalUpdatedCells: batchResult.totalUpdatedCells || 0,
+    modifiedTime
+  };
+};
+
+/**
+ * Đồng bộ riêng bảng Nhật Ký Hoạt Động (NhatKy_HoatDong) lên Google Sheets.
+ * Dùng cho sự kiện ghi nhận đăng nhập mà không ghi đè toàn bộ 22 tab dữ liệu nghiệp vụ.
+ */
+export const syncActivityLogsOnlyToSheet = async (
+  spreadsheetId: string,
+  activityLogs: ActivityLogEntry[]
+): Promise<{ totalUpdatedCells: number; modifiedTime: string | null }> => {
+  const isDemo = localStorage.getItem('payroll_is_demo_mode') === 'true';
+  if (isDemo) {
+    throw new Error('Chế độ Dữ liệu mẫu nội bộ đã khóa đồng bộ Google Sheets.');
+  }
+
+  const cleanId = extractSpreadsheetId(spreadsheetId);
+  if (!cleanId || !isSpreadsheetHydrated(cleanId)) {
+    throw new Error('CHẶN ĐỒNG BỘ: Chưa nạp xong dữ liệu từ Google Sheets.');
+  }
+
+  const token = await getAccessToken();
+  if (!token) {
+    throw new Error('Phiên đăng nhập Google đã hết hạn.');
+  }
+
+  const metaRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}?fields=sheets.properties.title`,
+    { headers: { Authorization: `Bearer ${token}` } }
+  );
+  if (!metaRes.ok) {
+    if (metaRes.status === 401 || metaRes.status === 403) {
+      invalidateGoogleToken('Phiên đăng nhập Google Drive đã hết hạn hoặc mất quyền truy cập.');
+    }
+    throw new Error(`Không thể kiểm tra tab NhatKy_HoatDong (${metaRes.status}).`);
+  }
+  const metaJson = await metaRes.json();
+  const hasLogTab = (metaJson.sheets || []).some(
+    (s: any) => s.properties?.title === 'NhatKy_HoatDong'
+  );
+  if (!hasLogTab) {
+    const addRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          requests: [{ addSheet: { properties: { title: 'NhatKy_HoatDong' } } }]
+        })
+      }
+    );
+    if (!addRes.ok) {
+      throw new Error('Không thể tạo tab NhatKy_HoatDong trên Google Sheets.');
+    }
+  }
+
+  const activityLogHeader = [
+    'Thời Gian (ISO)',
+    'Thời Gian Thực Hiện',
+    'Tài Khoản',
+    'Tên Người Thực Hiện',
+    'Vai Trò',
+    'Email Google',
+    'Phân Hệ',
+    'Hành Động',
+    'Nội Dung Thực Hiện',
+    'Chi Tiết',
+    'ID'
+  ];
+  const activityLogRows: string[][] = [
+    activityLogHeader,
+    ...(activityLogs || [])
+      .slice()
+      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+      .slice(0, 2000)
+      .map(log => {
+        let displayTime = log.timestamp;
+        try {
+          displayTime = new Date(log.timestamp).toLocaleString('vi-VN');
+        } catch (_) {}
+        return [
+          log.timestamp,
+          displayTime,
+          log.username,
+          log.userDisplayName,
+          log.userRole,
+          log.googleEmail || '',
+          log.module,
+          log.action,
+          log.summary,
+          log.details || '',
+          log.id
+        ];
+      })
+  ];
+
+  const updateRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}/values/${encodeURIComponent('NhatKy_HoatDong!A1')}?valueInputOption=RAW`,
+    {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        range: 'NhatKy_HoatDong!A1',
+        majorDimension: 'ROWS',
+        values: sanitizeValues(activityLogRows)
+      })
+    }
+  );
+
+  if (!updateRes.ok) {
+    if (updateRes.status === 401 || updateRes.status === 403) {
+      invalidateGoogleToken('Phiên đăng nhập Google Drive đã hết hạn hoặc mất quyền ghi.');
+    }
+    throw new Error(`Ghi nhật ký hoạt động thất bại (${updateRes.status}).`);
+  }
+
+  const updJson = await updateRes.json();
+  try {
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}/values:batchClear`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          ranges: [`NhatKy_HoatDong!A${Math.max(2, activityLogRows.length + 1)}:ZZ5000`]
+        })
+      }
+    );
+  } catch (_) {}
+
+  let modifiedTime: string | null = null;
+  try {
+    const meta = await fetchDriveFileMeta(cleanId);
+    modifiedTime = meta?.modifiedTime || new Date().toISOString();
+  } catch (_) {
+    modifiedTime = new Date().toISOString();
+  }
+
+  return {
+    totalUpdatedCells: updJson.updatedCells || 0,
     modifiedTime
   };
 };
@@ -1974,37 +2187,128 @@ export const importFullDataFromGoogleSheets = async (
   const cleanId = extractSpreadsheetId(spreadsheetId);
   const result: Partial<FullPayrollData> & { remoteModifiedTime?: string | null } = {};
 
-  // Helper fetch values
-  const fetchValues = async (range: string): Promise<string[][]> => {
-    let res: Response;
+  // 0. Kiểm tra metadata spreadsheet & danh sách sheet tabs hiện có (1 request)
+  let metaRes: Response;
+  try {
+    metaRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}?fields=spreadsheetId,properties.title,sheets.properties.title`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+  } catch (networkErr: any) {
+    markSpreadsheetHydrated(null, false);
+    notifyGoogleNetworkError('Mất kết nối mạng khi đọc thông tin bảng tính từ Google Drive.');
+    throw new Error(`Mất kết nối tới Google Drive: ${networkErr?.message || 'Lỗi mạng'}`);
+  }
+
+  if (metaRes.status === 401 || metaRes.status === 403) {
+    markSpreadsheetHydrated(null, false);
+    invalidateGoogleToken('Phiên đăng nhập Google Drive đã hết hạn hoặc mất quyền truy cập.');
+    throw new Error('Phiên đăng nhập Google đã hết hạn hoặc không có quyền truy cập bảng tính.');
+  }
+  if (metaRes.status === 404) {
+    markSpreadsheetHydrated(null, false);
+    throw new Error('Không tìm thấy file Google Spreadsheet này hoặc bạn chưa được cấp quyền truy cập.');
+  }
+  if (!metaRes.ok) {
+    markSpreadsheetHydrated(null, false);
+    throw new Error(`Không thể đọc cấu trúc Google Sheets (HTTP ${metaRes.status}).`);
+  }
+
+  const metaJson = await metaRes.json();
+  const existingTabs = new Set<string>(
+    (metaJson.sheets || [])
+      .map((s: any) => String(s.properties?.title || '').trim())
+      .filter(Boolean)
+  );
+
+  // 0b. Đọc đồng thời toàn bộ các tab hiện có bằng 1 request values:batchGet (tránh lỗi 429 & không bao giờ nuốt lỗi)
+  const candidateRanges: Array<{ tab: string; range: string }> = [
+    { tab: 'HeThong_CaiDat', range: 'HeThong_CaiDat!A1:D100' },
+    { tab: 'CaiDat_HeThong', range: 'CaiDat_HeThong!A1:D100' },
+    { tab: 'DanhMuc_PhongBan', range: 'DanhMuc_PhongBan!A1:E500' },
+    { tab: 'DanhMuc_ChucVu', range: 'DanhMuc_ChucVu!A1:D500' },
+    { tab: 'NgayNghi_LeTet', range: 'NgayNghi_LeTet!A1:D500' },
+    { tab: 'BieuThue_TNCN', range: 'BieuThue_TNCN!A1:G50' },
+    { tab: 'NgayCongChuan_Thang', range: 'NgayCongChuan_Thang!A1:G1000' },
+    { tab: 'CauHinh_TyLeBHXH', range: 'CauHinh_TyLeBHXH!A1:L500' },
+    { tab: 'CauHinh_LuongThue_ThoiDiem', range: 'CauHinh_LuongThue_ThoiDiem!A1:H1000' },
+    { tab: 'TuyChon_ThueTNCN_Thang', range: 'TuyChon_ThueTNCN_Thang!A1:I5000' },
+    { tab: 'DanhMuc_PhuCap', range: 'DanhMuc_PhuCap!A1:I500' },
+    { tab: 'DanhSach_NhanVien', range: 'DanhSach_NhanVien!A1:AH5000' },
+    { tab: 'QuaTrinh_LamViec', range: 'QuaTrinh_LamViec!A1:P5000' },
+    { tab: 'NguoiPhuThuoc', range: 'NguoiPhuThuoc!A1:J5000' },
+    { tab: 'QuaTrinh_GiamTruNPT', range: 'QuaTrinh_GiamTruNPT!A1:L5000' },
+    { tab: 'BaoHiemXaHoi', range: 'BaoHiemXaHoi!A1:Z5000' },
+    { tab: 'QuaTrinh_BHXH', range: 'QuaTrinh_BHXH!A1:J5000' },
+    { tab: 'DangKy_AnCa', range: 'DangKy_AnCa!A1:O5000' },
+    { tab: 'PhuCap_DacThu', range: 'PhuCap_DacThu!A1:I5000' },
+    { tab: 'Bang_ChamCong', range: 'Bang_ChamCong!A1:AT5000' },
+    { tab: 'Bang_ThanhToanLuong', range: 'Bang_ThanhToanLuong!A1:AG5000' },
+    { tab: 'TaiKhoan_NguoiDung', range: 'TaiKhoan_NguoiDung!A1:I1000' },
+    { tab: 'NhatKy_HoatDong', range: 'NhatKy_HoatDong!A1:K5000' }
+  ];
+
+  const tabsToFetch = candidateRanges.filter(item => {
+    if (item.tab === 'CaiDat_HeThong' && existingTabs.has('HeThong_CaiDat')) {
+      return false;
+    }
+    return existingTabs.has(item.tab);
+  });
+
+  const tabValuesMap = new Map<string, string[][]>();
+  if (tabsToFetch.length > 0) {
+    const queryParams = tabsToFetch.map(t => `ranges=${encodeURIComponent(t.range)}`).join('&');
+    let batchRes: Response;
     try {
-      res = await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}/values/${encodeURIComponent(range)}`,
+      batchRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${cleanId}/values:batchGet?${queryParams}`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
     } catch (networkErr: any) {
+      markSpreadsheetHydrated(null, false);
       notifyGoogleNetworkError('Mất kết nối mạng khi đọc dữ liệu từ Google Drive.');
       throw new Error(`Mất kết nối tới Google Drive: ${networkErr?.message || 'Lỗi mạng'}`);
     }
-    if (res.status === 401 || res.status === 403) {
+
+    if (batchRes.status === 401 || batchRes.status === 403) {
+      markSpreadsheetHydrated(null, false);
       invalidateGoogleToken('Phiên đăng nhập Google Drive đã hết hạn hoặc mất quyền truy cập.');
       throw new Error('Phiên đăng nhập Google đã hết hạn hoặc không có quyền truy cập bảng tính.');
     }
-    if (!res.ok) {
-      if (res.status === 400 || res.status === 404) {
-        return [];
-      }
-      throw new Error(`Không thể đọc dữ liệu Google Sheets (${res.status}).`);
+
+    if (!batchRes.ok) {
+      markSpreadsheetHydrated(null, false);
+      let errDetail = '';
+      try {
+        const errJson = await batchRes.json();
+        errDetail = errJson?.error?.message ? `: ${errJson.error.message}` : '';
+      } catch (_) {}
+      throw new Error(`Không thể nạp đầy đủ dữ liệu từ Google Sheets (HTTP ${batchRes.status})${errDetail}.`);
     }
-    const json = await res.json();
-    return json.values || [];
+
+    const batchJson = await batchRes.json();
+    const valueRanges: Array<{ values?: string[][] }> = batchJson.valueRanges || [];
+    if (valueRanges.length !== tabsToFetch.length) {
+      markSpreadsheetHydrated(null, false);
+      throw new Error('Dữ liệu nhận về từ Google Sheets chưa đầy đủ số bảng. Vui lòng nạp lại.');
+    }
+
+    tabsToFetch.forEach((t, idx) => {
+      tabValuesMap.set(t.tab, valueRanges[idx]?.values || []);
+    });
+  }
+
+  const getTabRows = (tabName: string, sliceStart = 0): string[][] => {
+    const rows = tabValuesMap.get(tabName);
+    if (!rows || rows.length === 0) return [];
+    return sliceStart > 0 ? rows.slice(sliceStart) : rows;
   };
 
   // 1. Đọc sheet cài đặt hệ thống (HeThong_CaiDat hoặc CaiDat_HeThong)
-  try {
-    let sRows = await fetchValues('HeThong_CaiDat!A1:D80');
+  {
+    let sRows = getTabRows('HeThong_CaiDat');
     if (!sRows || sRows.length <= 1) {
-      sRows = await fetchValues('CaiDat_HeThong!A1:D80');
+      sRows = getTabRows('CaiDat_HeThong');
     }
 
     const cleanKey = (str: string): string => {
@@ -2203,8 +2507,6 @@ export const importFullDataFromGoogleSheets = async (
 
       result.settings = importedSettings;
     }
-  } catch (err) {
-    console.warn('Lỗi đọc HeThong_CaiDat:', err);
   }
 
   // Khởi tạo settings trống nếu chưa có (tuyệt đối không điền dữ liệu mẫu)
@@ -2232,8 +2534,8 @@ export const importFullDataFromGoogleSheets = async (
   }
 
   // 2. Đọc Danh Mục Phòng Ban (DanhMuc_PhongBan)
-  try {
-    const depRows = await fetchValues('DanhMuc_PhongBan!A2:E200');
+  {
+    const depRows = getTabRows('DanhMuc_PhongBan', 1);
     if (depRows.length > 0) {
       const departments: Department[] = depRows
         .filter(r => r && (r[0] || r[1]))
@@ -2248,13 +2550,11 @@ export const importFullDataFromGoogleSheets = async (
         result.settings.departments = departments;
       }
     }
-  } catch (err) {
-    console.warn('Lỗi đọc DanhMuc_PhongBan:', err);
   }
 
   // 3. Đọc Danh Mục Chức Vụ (DanhMuc_ChucVu)
-  try {
-    const posRows = await fetchValues('DanhMuc_ChucVu!A2:D200');
+  {
+    const posRows = getTabRows('DanhMuc_ChucVu', 1);
     if (posRows.length > 0) {
       const positions: Position[] = posRows
         .filter(r => r && (r[0] || r[1]))
@@ -2268,13 +2568,11 @@ export const importFullDataFromGoogleSheets = async (
         result.settings.positions = positions;
       }
     }
-  } catch (err) {
-    console.warn('Lỗi đọc DanhMuc_ChucVu:', err);
   }
 
   // 4. Đọc Ngày Nghỉ Lễ Tết Trong Năm (NgayNghi_LeTet)
-  try {
-    const rawHolRows = await fetchValues('NgayNghi_LeTet!A1:D200');
+  {
+    const rawHolRows = getTabRows('NgayNghi_LeTet');
     if (rawHolRows.length >= 1) {
       const holFirst = rawHolRows[0].map(c => String(c || '').trim().toLowerCase());
       const holHasHeader = holFirst.some(c => c.includes('ngày nghỉ') || c.includes('tên ngày nghỉ') || c.includes('hưởng nguyên lương'));
@@ -2289,13 +2587,11 @@ export const importFullDataFromGoogleSheets = async (
         }));
       result.settings.holidays = holidays;
     }
-  } catch (err) {
-    console.warn('Lỗi đọc NgayNghi_LeTet:', err);
   }
 
   // 5. Đọc Biểu Thuế TNCN (BieuThue_TNCN)
-  try {
-    const taxRows = await fetchValues('BieuThue_TNCN!A2:G20');
+  {
+    const taxRows = getTabRows('BieuThue_TNCN', 1);
     if (taxRows.length > 0) {
       const taxBrackets: TaxBracket[] = taxRows
         .filter(r => r && r[0] && r[1])
@@ -2320,13 +2616,11 @@ export const importFullDataFromGoogleSheets = async (
         result.settings.taxBrackets = taxBrackets;
       }
     }
-  } catch (err) {
-    console.warn('Lỗi đọc BieuThue_TNCN:', err);
   }
 
   // 5a-1. Đọc Bảng Thiết Lập Ngày Công Chuẩn Từng Tháng (NgayCongChuan_Thang)
-  try {
-    const stdMonthRows = await fetchValues('NgayCongChuan_Thang!A1:G500');
+  {
+    const stdMonthRows = getTabRows('NgayCongChuan_Thang');
     if (stdMonthRows.length > 1) {
       const parsedStandardConfigs: Record<string, number> = {};
       const parsedPolicyConfigs: Record<string, FixedDaysOffPolicy> = {};
@@ -2363,13 +2657,11 @@ export const importFullDataFromGoogleSheets = async (
         result.settings.monthlyPolicyConfigs = parsedPolicyConfigs;
       }
     }
-  } catch (err) {
-    console.warn('Lỗi đọc NgayCongChuan_Thang:', err);
   }
 
   // 5a-2. Đọc Cấu Hình Tỷ Lệ Đóng BHXH Theo Từng Thời Điểm (CauHinh_TyLeBHXH)
-  try {
-    const insPeriodRows = await fetchValues('CauHinh_TyLeBHXH!A1:L200');
+  {
+    const insPeriodRows = getTabRows('CauHinh_TyLeBHXH');
     if (insPeriodRows.length >= 1) {
       const parseNumCell = (val: any, fallback: number): number => {
         if (val === undefined || val === null || val === '') return fallback;
@@ -2403,13 +2695,11 @@ export const importFullDataFromGoogleSheets = async (
         .sort((a, b) => (b.fromMonth || '').localeCompare(a.fromMonth || ''));
       result.settings.insuranceRatePeriods = periods;
     }
-  } catch (err) {
-    console.warn('Lỗi đọc CauHinh_TyLeBHXH:', err);
   }
 
   // 5a-3. Đọc Cấu Hình Lương & Thuế Theo Từng Thời Điểm (CauHinh_LuongThue_ThoiDiem)
-  try {
-    const ptRows = await fetchValues('CauHinh_LuongThue_ThoiDiem!A1:H500');
+  {
+    const ptRows = getTabRows('CauHinh_LuongThue_ThoiDiem');
     if (ptRows.length >= 1) {
       const otPeriods: OvertimeRatePeriod[] = [];
       const famPeriods: FamilyDeductionPeriod[] = [];
@@ -2499,13 +2789,11 @@ export const importFullDataFromGoogleSheets = async (
       result.settings.taxWithholdingPeriods = sortDesc(twPeriods);
       result.settings.taxExemptionPeriods = sortDesc(tePeriods);
     }
-  } catch (err) {
-    console.warn('Lỗi đọc CauHinh_LuongThue_ThoiDiem:', err);
   }
 
   // 5a-4. Đọc Tùy Chọn Thuế TNCN & Trạng Thái Lương Theo Tháng (TuyChon_ThueTNCN_Thang)
-  try {
-    const optRows = await fetchValues('TuyChon_ThueTNCN_Thang!A1:I3000');
+  {
+    const optRows = getTabRows('TuyChon_ThueTNCN_Thang');
     if (optRows.length > 1) {
       const taxMethods: Record<string, TaxCalculationMethod> = {};
       const otherDeductions: Record<string, { amount: number; note?: string }> = {};
@@ -2545,13 +2833,11 @@ export const importFullDataFromGoogleSheets = async (
       result.settings.monthlyOtherTaxDeductions = otherDeductions;
       result.settings.monthlyPayrollStatuses = payrollStatuses;
     }
-  } catch (err) {
-    console.warn('Lỗi đọc TuyChon_ThueTNCN_Thang:', err);
   }
 
   // 5b. Đọc Danh Mục Các Khoản Phụ Cấp (DanhMuc_PhuCap)
-  try {
-    const rawCatRows = await fetchValues('DanhMuc_PhuCap!A1:I500');
+  {
+    const rawCatRows = getTabRows('DanhMuc_PhuCap');
     if (rawCatRows.length >= 1) {
       const catFirst = rawCatRows[0].map(c => String(c || '').trim().toLowerCase());
       const catHasHeader = catFirst.some(c => c.includes('mã phụ cấp') || c.includes('tên khoản phụ cấp') || c.includes('mức mặc định'));
@@ -2572,8 +2858,6 @@ export const importFullDataFromGoogleSheets = async (
         .filter(item => Boolean(item.name));
       result.settings.allowanceCatalog = catalog;
     }
-  } catch (err) {
-    console.warn('Lỗi đọc DanhMuc_PhuCap:', err);
   }
 
   // Đảm bảo các danh mục luôn là mảng hợp lệ (giữ nguyên [] nếu cơ sở dữ liệu trống)
@@ -2597,8 +2881,8 @@ export const importFullDataFromGoogleSheets = async (
 
   // 6. Đọc danh sách nhân viên (DanhSach_NhanVien)
   result.employees = [];
-  try {
-    const rawEmpRows = await fetchValues('DanhSach_NhanVien!A1:AH2000');
+  {
+    const rawEmpRows = getTabRows('DanhSach_NhanVien');
     if (rawEmpRows.length > 0) {
       // Nhận diện dòng tiêu đề cột
       const firstRow = rawEmpRows[0].map(c => String(c || '').trim().toLowerCase());
@@ -2717,9 +3001,6 @@ export const importFullDataFromGoogleSheets = async (
           };
         });
     }
-  } catch (err) {
-    if (err instanceof Error && (err.message.includes('hết hạn') || err.message.includes('Mất kết nối'))) throw err;
-    console.warn('Lỗi khi đọc danh sách nhân viên:', err);
   }
 
   // Tra cứu mã nhân viên sang ID nhân viên
@@ -2727,8 +3008,8 @@ export const importFullDataFromGoogleSheets = async (
   const codeToEmpId = new Map(result.employees?.map(e => [e.employeeCode.toLowerCase(), e.id]) || []);
 
   // 6b. Đọc Quá Trình Làm Việc (QuaTrinh_LamViec)
-  try {
-    const workHistRows = await fetchValues('QuaTrinh_LamViec!A2:P2000');
+  {
+    const workHistRows = getTabRows('QuaTrinh_LamViec', 1);
     if (workHistRows.length > 0 && result.employees) {
       const empHistMap = new Map<string, WorkHistoryItem[]>();
       workHistRows.forEach((r, idx) => {
@@ -2796,8 +3077,6 @@ export const importFullDataFromGoogleSheets = async (
         }
       });
     }
-  } catch (err) {
-    console.warn('Lỗi đọc QuaTrinh_LamViec:', err);
   }
 
   // 7. Đọc Người Phụ Thuộc (NguoiPhuThuoc)
@@ -2826,8 +3105,8 @@ export const importFullDataFromGoogleSheets = async (
     return '';
   };
 
-  try {
-    const rawDepRows = await fetchValues('NguoiPhuThuoc!A1:J2000');
+  {
+    const rawDepRows = getTabRows('NguoiPhuThuoc');
     if (rawDepRows.length > 0) {
       const firstDepNorm = rawDepRows[0].map(c => String(c || '').trim().toLowerCase());
       const depHasHeader = firstDepNorm.some(
@@ -2857,14 +3136,11 @@ export const importFullDataFromGoogleSheets = async (
           };
         });
     }
-  } catch (err) {
-    if (err instanceof Error && (err.message.includes('hết hạn') || err.message.includes('Mất kết nối'))) throw err;
-    console.warn('Lỗi đọc NguoiPhuThuoc:', err);
   }
 
   // 7b. Đọc Quá Trình Tính Giảm Trừ Người Phụ Thuộc (QuaTrinh_GiamTruNPT)
-  try {
-    const depHistRows = await fetchValues('QuaTrinh_GiamTruNPT!A2:L2000');
+  {
+    const depHistRows = getTabRows('QuaTrinh_GiamTruNPT', 1);
     if (depHistRows.length > 0 && result.dependents && result.dependents.length > 0) {
       const depHistMap = new Map<string, DependentDeductionPeriod[]>();
       depHistRows.forEach((r, idx) => {
@@ -2923,8 +3199,6 @@ export const importFullDataFromGoogleSheets = async (
         }
       });
     }
-  } catch (err) {
-    console.warn('Lỗi đọc QuaTrinh_GiamTruNPT:', err);
   }
 
   // Helper chuẩn hóa tháng bắt đầu đóng BHXH về YYYY-MM
@@ -2959,8 +3233,8 @@ export const importFullDataFromGoogleSheets = async (
 
   // 8. Đọc Bảo Hiểm Xã Hội (BaoHiemXaHoi)
   result.insurances = [];
-  try {
-    const rawInsRows = await fetchValues('BaoHiemXaHoi!A1:Z2000');
+  {
+    const rawInsRows = getTabRows('BaoHiemXaHoi');
     if (rawInsRows.length > 0) {
       const firstRowNorm = rawInsRows[0].map(c => String(c || '').trim().toLowerCase());
       const hasHeader = firstRowNorm.some(
@@ -3018,14 +3292,11 @@ export const importFullDataFromGoogleSheets = async (
         })
         .filter((item): item is InsuranceRecord => item !== null);
     }
-  } catch (err) {
-    if (err instanceof Error && (err.message.includes('hết hạn') || err.message.includes('Mất kết nối'))) throw err;
-    console.warn('Lỗi đọc BaoHiemXaHoi:', err);
   }
 
   // 8b. Đọc Quá Trình Tham Gia BHXH (QuaTrinh_BHXH)
-  try {
-    const insHistRows = await fetchValues('QuaTrinh_BHXH!A2:J2000');
+  {
+    const insHistRows = getTabRows('QuaTrinh_BHXH', 1);
     if (insHistRows.length > 0 && result.insurances) {
       const insHistMap = new Map<string, InsuranceSalaryHistory[]>();
       insHistRows.forEach((r, idx) => {
@@ -3072,14 +3343,12 @@ export const importFullDataFromGoogleSheets = async (
         }
       });
     }
-  } catch (err) {
-    console.warn('Lỗi đọc QuaTrinh_BHXH:', err);
   }
 
   // 9. Đọc Đăng Ký Ăn Ca (DangKy_AnCa)
   result.mealRegistrations = [];
-  try {
-    const rawMealRows = await fetchValues('DangKy_AnCa!A1:O2000');
+  {
+    const rawMealRows = getTabRows('DangKy_AnCa');
     if (rawMealRows.length > 0) {
       const mealFirst = rawMealRows[0].map(c => String(c || '').trim().toLowerCase());
       const mealHasHeader = mealFirst.some(c => c.includes('mã nv') || c.includes('họ và tên') || c.includes('hình thức ăn ca'));
@@ -3150,15 +3419,12 @@ export const importFullDataFromGoogleSheets = async (
         })
         .filter((item): item is MealRegistration => item !== null);
     }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('hết hạn')) throw err;
-    console.warn('Lỗi đọc DangKy_AnCa:', err);
   }
 
   // 10. Đọc Phụ Cấp Đặc Thù (PhuCap_DacThu)
   result.specialAllowances = [];
-  try {
-    const allowRows = await fetchValues('PhuCap_DacThu!A2:I2000');
+  {
+    const allowRows = getTabRows('PhuCap_DacThu', 1);
     if (allowRows.length > 0) {
       result.specialAllowances = allowRows
         .filter(r => r && r[0] && r[4])
@@ -3179,15 +3445,12 @@ export const importFullDataFromGoogleSheets = async (
         })
         .filter((item): item is SpecialAllowance => item !== null);
     }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('hết hạn')) throw err;
-    console.warn('Lỗi đọc PhuCap_DacThu:', err);
   }
 
   // 11. Đọc Bảng Chấm Công (Bang_ChamCong)
   result.timekeepings = [];
-  try {
-    const rawTkRows = await fetchValues('Bang_ChamCong!A1:AT2000');
+  {
+    const rawTkRows = getTabRows('Bang_ChamCong');
     if (rawTkRows.length > 0) {
       const tkFirst = rawTkRows[0].map(c => String(c || '').trim().toLowerCase());
       const tkHasHeader = tkFirst.some(c => c.includes('mã nv') || c.includes('họ và tên') || c.includes('công thực tế'));
@@ -3269,15 +3532,12 @@ export const importFullDataFromGoogleSheets = async (
         })
         .filter((item): item is TimekeepingRecord => item !== null);
     }
-  } catch (err) {
-    if (err instanceof Error && err.message.includes('hết hạn')) throw err;
-    console.warn('Lỗi đọc Bang_ChamCong:', err);
   }
 
   // 12. Đọc Bảng Thanh Toán Lương (Bang_ThanhToanLuong)
   result.payrolls = [];
-  try {
-    const prRows = await fetchValues('Bang_ThanhToanLuong!A2:AG2000');
+  {
+    const prRows = getTabRows('Bang_ThanhToanLuong', 1);
     if (prRows.length > 0) {
       result.payrolls = prRows
         .filter(r => r && r[0])
@@ -3329,14 +3589,12 @@ export const importFullDataFromGoogleSheets = async (
           };
         });
     }
-  } catch (err) {
-    console.warn('Lỗi đọc Bang_ThanhToanLuong:', err);
   }
 
   // 13. Đọc Tài Khoản Người Dùng (TaiKhoan_NguoiDung)
   result.users = [];
-  try {
-    const userRows = await fetchValues('TaiKhoan_NguoiDung!A2:I500');
+  {
+    const userRows = getTabRows('TaiKhoan_NguoiDung', 1);
     if (userRows.length > 0) {
       result.users = userRows
         .filter(r => r && r[0])
@@ -3369,14 +3627,12 @@ export const importFullDataFromGoogleSheets = async (
           };
         });
     }
-  } catch (err) {
-    console.warn('Lỗi đọc TaiKhoan_NguoiDung:', err);
   }
 
   // 14. Đọc Nhật Ký Hoạt Động (NhatKy_HoatDong)
   result.activityLogs = [];
-  try {
-    const logRows = await fetchValues('NhatKy_HoatDong!A2:K3000');
+  {
+    const logRows = getTabRows('NhatKy_HoatDong', 1);
     if (logRows.length > 0) {
       result.activityLogs = logRows
         .filter(r => r && (r[0] || r[10]))
@@ -3401,11 +3657,9 @@ export const importFullDataFromGoogleSheets = async (
         })
         .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
     }
-  } catch (err) {
-    console.warn('Lỗi đọc NhatKy_HoatDong:', err);
   }
 
-  // Đọc thời điểm cập nhật gần nhất từ Drive metadata & đánh dấu đã nạp xong
+  // Đọc thời điểm cập nhật gần nhất từ Drive metadata & đánh dấu đã nạp xong hoàn toàn
   try {
     const meta = await fetchDriveFileMeta(cleanId);
     result.remoteModifiedTime = meta?.modifiedTime || new Date().toISOString();
@@ -3413,7 +3667,12 @@ export const importFullDataFromGoogleSheets = async (
     result.remoteModifiedTime = new Date().toISOString();
   }
 
-  markSpreadsheetHydrated(cleanId, true);
+  markSpreadsheetHydrated(cleanId, true, {
+    employeeCount: result.employees?.length || 0,
+    dependentCount: result.dependents?.length || 0,
+    timekeepingCount: result.timekeepings?.length || 0,
+    hasCompanyName: Boolean(result.settings?.companyName?.trim())
+  });
   return result;
 };
 
@@ -3642,20 +3901,29 @@ export const enrichDriveSpreadsheets = async (
   files: DriveSpreadsheetItem[]
 ): Promise<DriveSpreadsheetItem[]> => {
   if (!files || files.length === 0) return [];
-  const enriched = await Promise.all(
-    files.map(async file => {
-      try {
-        const legal = await fetchSpreadsheetLegalInfo(file.id);
-        return {
-          ...file,
-          companyName: legal?.companyName || undefined,
-          taxCode: legal?.taxCode || undefined
-        };
-      } catch (_) {
-        return file;
-      }
-    })
-  );
+  const enriched = [...files];
+  const limit = Math.min(files.length, 15);
+  const batchSize = 3;
+  for (let i = 0; i < limit; i += batchSize) {
+    const slice = files.slice(i, i + batchSize);
+    const results = await Promise.all(
+      slice.map(async file => {
+        try {
+          const legal = await fetchSpreadsheetLegalInfo(file.id);
+          return {
+            ...file,
+            companyName: legal?.companyName || undefined,
+            taxCode: legal?.taxCode || undefined
+          };
+        } catch (_) {
+          return file;
+        }
+      })
+    );
+    results.forEach((res, idx) => {
+      enriched[i + idx] = res;
+    });
+  }
   return enriched;
 };
 

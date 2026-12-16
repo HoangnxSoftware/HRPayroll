@@ -41,6 +41,8 @@ interface GoogleSyncModalProps {
   onClose: () => void;
   syncState: GoogleSyncState;
   setSyncState: React.Dispatch<React.SetStateAction<GoogleSyncState>>;
+  hydrationStatus?: 'idle' | 'loading' | 'ready' | 'error';
+  onAbortAutoSync?: () => void;
   payrollData: FullPayrollData;
   deletedIds?: Set<string>;
   onDataImported: (
@@ -55,6 +57,8 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
   onClose,
   syncState,
   setSyncState,
+  hydrationStatus,
+  onAbortAutoSync,
   payrollData,
   deletedIds,
   onDataImported,
@@ -81,7 +85,14 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
     Boolean(syncState.spreadsheetId) &&
     Boolean(syncState.isDataLoaded) &&
     syncState.loadedSpreadsheetId === syncState.spreadsheetId &&
+    (hydrationStatus ? hydrationStatus === 'ready' : true) &&
     isSpreadsheetHydrated(syncState.spreadsheetId);
+
+  useEffect(() => {
+    if (isOpen) {
+      onAbortAutoSync?.();
+    }
+  }, [isOpen, onAbortAutoSync]);
 
   useEffect(() => {
     let isMounted = true;
@@ -203,10 +214,13 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
     }
 
     const performExport = async () => {
+      onAbortAutoSync?.();
       setIsProcessing(true);
       setActionMessage('Đang đẩy toàn bộ phân hệ dữ liệu lên Google Sheets...');
       try {
-        const res = await exportDataToGoogleSheets(syncState.spreadsheetId!, payrollData);
+        const res = await exportDataToGoogleSheets(syncState.spreadsheetId!, payrollData, {
+          allowEmptyEmployeeOverwrite: Boolean(deletedIds && deletedIds.size > 0)
+        });
         const nowStr = new Date().toLocaleTimeString('vi-VN') + ' ' + new Date().toLocaleDateString('vi-VN');
         localStorage.setItem('payroll_is_demo_mode', 'false');
         saveDatabaseConnectionToStorage({
@@ -294,6 +308,7 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
           : 'Không có bản ghi xung đột mới trên Google Sheets. Dữ liệu thay đổi trên máy sẽ được đẩy đồng bộ lên Google Sheets.';
 
       const performTwoWayCommit = async () => {
+        onAbortAutoSync?.();
         setIsProcessing(true);
         setActionMessage('Đang gộp dữ liệu và cập nhật đồng bộ 2 chiều lên Google Sheets...');
         try {
@@ -309,7 +324,9 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
             }
           );
 
-          const res = await exportDataToGoogleSheets(syncState.spreadsheetId!, mergeSummary.mergedData);
+          const res = await exportDataToGoogleSheets(syncState.spreadsheetId!, mergeSummary.mergedData, {
+            allowEmptyEmployeeOverwrite: Boolean(deletedIds && deletedIds.size > 0)
+          });
           const nowStr = new Date().toLocaleTimeString('vi-VN') + ' ' + new Date().toLocaleDateString('vi-VN');
 
           setSyncState(prev => ({
@@ -367,6 +384,7 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
     }
 
     const performImport = async () => {
+      onAbortAutoSync?.();
       setIsProcessing(true);
       setActionMessage('Đang nạp toàn bộ dữ liệu từ Google Sheets về phần mềm...');
       try {
@@ -426,7 +444,9 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
       : !syncState.spreadsheetId
         ? 'Chưa chọn bảng tính Google Sheets'
         : !isHydratedForActiveDb
-          ? 'Dữ liệu chưa được nạp xong từ Google Sheets — Phải nạp xong mới được đẩy lên'
+          ? hydrationStatus === 'loading'
+            ? 'Đang nạp dữ liệu từ Google Sheets — Khóa đẩy & đồng bộ 2 chiều cho tới khi nạp xong'
+            : 'Dữ liệu chưa được nạp xong từ Google Sheets — Phải nạp xong mới được đẩy lên'
           : '';
 
   return (
@@ -463,11 +483,14 @@ export const GoogleSyncModal: React.FC<GoogleSyncModalProps> = ({
               </div>
               <div className="space-y-1">
                 <div className="font-bold text-sm text-rose-900">
-                  Khóa Đẩy Dữ Liệu Lên Google Sheets (Chưa Nạp Xong Dữ Liệu)
+                  {hydrationStatus === 'loading'
+                    ? 'Đang Nạp Dữ Liệu — Khóa Đẩy & Đồng Bộ 2 Chiều'
+                    : 'Khóa Đẩy Dữ Liệu Lên Google Sheets (Chưa Nạp Xong Dữ Liệu)'}
                 </div>
                 <p className="text-rose-800 leading-relaxed">
-                  Dữ liệu từ Google Sheets chưa được nạp xong cho bảng tính đang kết nối. Hệ thống nghiêm cấm đẩy dữ liệu lên hoặc đồng bộ 2 chiều để tránh ghi đè dữ liệu cũ. Hãy bấm{' '}
-                  <strong>&quot;Nạp Dữ Liệu Từ Google Sheets&quot;</strong> bên dưới trước.
+                  {hydrationStatus === 'loading'
+                    ? 'Quá trình nạp dữ liệu từ Google Sheets về phần mềm đang diễn ra. Hệ thống khóa đẩy dữ liệu lên và đồng bộ 2 chiều cho tới khi nạp xong hoàn toàn để bảo vệ dữ liệu gốc.'
+                    : 'Dữ liệu từ Google Sheets chưa được nạp xong cho bảng tính đang kết nối. Hệ thống nghiêm cấm đẩy dữ liệu lên hoặc đồng bộ 2 chiều để tránh ghi đè dữ liệu cũ. Hãy bấm "Nạp Dữ Liệu Từ Google Sheets" bên dưới trước.'}
                 </p>
               </div>
             </div>

@@ -422,6 +422,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   }, []);
 
+  const inFlightTriggerIdRef = useRef<string | null>(null);
+
   // Load full data from selected spreadsheet ID
   const triggerLoadDatabase = useCallback(
     async (fileId: string, fileName?: string | null, fileUrl?: string | null) => {
@@ -430,24 +432,34 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         setErrorMessage('Bạn cần đăng nhập tài khoản Google Drive trước khi nạp dữ liệu!');
         return false;
       }
-
-      const resolvedUrl = fileUrl || `https://docs.google.com/spreadsheets/d/${fileId}/edit`;
-      setSelectedFileId(fileId);
-      if (fileName) setSelectedFileName(fileName);
-      setSelectedFileUrl(resolvedUrl);
-      setErrorMessage(null);
-      saveDatabaseConnectionToStorage({
-        id: fileId,
-        name: fileName || 'Bảng tính Google Sheets',
-        url: resolvedUrl
-      });
-
-      const ok = await onLoadDataFromSpreadsheet(fileId, fileName || undefined);
-      if (ok) {
-        setSuccessMessage(`Đã nhận toàn bộ dữ liệu từ "${fileName || fileId}" thành công!`);
-        setTimeout(() => setSuccessMessage(null), 3000);
+      if (inFlightTriggerIdRef.current === fileId) {
+        return false;
       }
-      return ok;
+
+      inFlightTriggerIdRef.current = fileId;
+      try {
+        const resolvedUrl = fileUrl || `https://docs.google.com/spreadsheets/d/${fileId}/edit`;
+        setSelectedFileId(fileId);
+        if (fileName) setSelectedFileName(fileName);
+        setSelectedFileUrl(resolvedUrl);
+        setErrorMessage(null);
+        saveDatabaseConnectionToStorage({
+          id: fileId,
+          name: fileName || 'Bảng tính Google Sheets',
+          url: resolvedUrl
+        });
+
+        const ok = await onLoadDataFromSpreadsheet(fileId, fileName || undefined);
+        if (ok) {
+          setSuccessMessage(`Đã nhận toàn bộ dữ liệu từ "${fileName || fileId}" thành công!`);
+          setTimeout(() => setSuccessMessage(null), 3000);
+        }
+        return ok;
+      } finally {
+        if (inFlightTriggerIdRef.current === fileId) {
+          inFlightTriggerIdRef.current = null;
+        }
+      }
     },
     [onLoadDataFromSpreadsheet]
   );
@@ -497,6 +509,12 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         if (isDifferentGoogleAccount) {
           markSpreadsheetHydrated(null, false);
           autoHydratedIdRef.current = null;
+        }
+
+        // Prevent useEffect from firing a duplicate scan & hydrate right after setSyncState flips isConnected=true
+        autoScannedOnOpenRef.current = true;
+        if (selectedFileId) {
+          autoHydratedIdRef.current = selectedFileId;
         }
 
         localStorage.setItem('payroll_is_demo_mode', 'false');
@@ -1335,13 +1353,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                         handleConnectCustomSheet();
                       }
                     }}
-                    disabled={!isGoogleConnectedValid || isGoogleProcessing}
+                    disabled={!isGoogleConnectedValid || isGoogleProcessing || hydrationStatus === 'loading'}
                     className="w-full sm:flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-lg text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:bg-slate-100"
                   />
                   <button
                     type="button"
                     onClick={handleConnectCustomSheet}
-                    disabled={!isGoogleConnectedValid || !customSheetInput.trim() || isGoogleProcessing}
+                    disabled={!isGoogleConnectedValid || !customSheetInput.trim() || isGoogleProcessing || hydrationStatus === 'loading'}
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold shadow-2xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                   >
                     <Link2 className="w-3.5 h-3.5 text-slate-500" />

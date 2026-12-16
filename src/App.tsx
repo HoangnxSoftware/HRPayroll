@@ -19,6 +19,7 @@ import {
   FullPayrollData,
   importFullDataFromGoogleSheets,
   exportDataToGoogleSheets,
+  syncActivityLogsOnlyToSheet,
   isSpreadsheetHydrated,
   markSpreadsheetHydrated,
   extractSpreadsheetId
@@ -278,6 +279,14 @@ function PayrollAppContent() {
   const [hydrationError, setHydrationError] = useState<string | null>(null);
   const deletedIdsRef = useRef<Set<string>>(new Set());
   const skipDirtyMarkRef = useRef(true);
+  const dirtySuppressSeqRef = useRef(0);
+  const loadRequestSeqRef = useRef(0);
+  const hydrationStatusRef = useRef<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  hydrationStatusRef.current = hydrationStatus;
+  const hydratedSpreadsheetIdRef = useRef<string | null>(null);
+  hydratedSpreadsheetIdRef.current = hydratedSpreadsheetId;
+  const isLoggingOutOrClosingRef = useRef(false);
+  const fullSyncNeededRef = useRef(false);
 
   const [syncState, setSyncState] = useState<GoogleSyncState>(() => {
     try {
@@ -338,18 +347,67 @@ function PayrollAppContent() {
     }
   }, [syncState]);
 
-  // Yêu cầu: Khi đóng thẻ/tab trình duyệt, luôn cảnh báo để nhắc nhở đồng bộ lên Google Drive / Sheets
+  // Bảo vệ dữ liệu khi đóng cửa sổ / tải lại tab trình duyệt (xử lý riêng khi nạp chưa xong vs có thay đổi chưa đồng bộ)
+  const isWorkspaceHydratedForUnloadRef = useRef(false);
+  const hasUnsyncedForUnloadRef = useRef(false);
+  hasUnsyncedForUnloadRef.current = Boolean(syncState.hasUnsyncedChanges);
+
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      const confirmNotice = 'Bạn có thể có dữ liệu tính lương chưa đồng bộ lên Google Sheets/Drive. Bạn có chắc chắn muốn đóng tab không?';
-      e.returnValue = confirmNotice;
-      return confirmNotice;
+      const notReady =
+        !isWorkspaceHydratedForUnloadRef.current ||
+        hydrationStatusRef.current === 'loading' ||
+        hydrationStatusRef.current === 'error';
+
+      if (notReady) {
+        if (autoSyncTimerRef.current) {
+          window.clearTimeout(autoSyncTimerRef.current);
+          autoSyncTimerRef.current = null;
+        }
+        pendingAutoSyncRef.current = false;
+        latestCanAutoSyncRef.current = false;
+        markSpreadsheetHydrated(null, false);
+
+        if (hydrationStatusRef.current === 'loading') {
+          e.preventDefault();
+          const msg =
+            'Dữ liệu từ Google Sheets chưa nạp xong. Nếu thoát ngay lúc này, hệ thống sẽ dừng nạp và khóa mọi thao tác đẩy dữ liệu lên để bảo vệ dữ liệu gốc.';
+          e.returnValue = msg;
+          return msg;
+        }
+        return;
+      }
+
+      if (hasUnsyncedForUnloadRef.current || autoSyncInFlightRef.current) {
+        e.preventDefault();
+        const confirmNotice =
+          'Bạn có dữ liệu thay đổi chưa đồng bộ xong lên Google Sheets/Drive. Bạn có chắc chắn muốn đóng tab không?';
+        e.returnValue = confirmNotice;
+        return confirmNotice;
+      }
+    };
+
+    const handlePageHide = () => {
+      const notReady =
+        !isWorkspaceHydratedForUnloadRef.current ||
+        hydrationStatusRef.current !== 'ready';
+      if (notReady) {
+        isLoggingOutOrClosingRef.current = true;
+        if (autoSyncTimerRef.current) {
+          window.clearTimeout(autoSyncTimerRef.current);
+          autoSyncTimerRef.current = null;
+        }
+        pendingAutoSyncRef.current = false;
+        latestCanAutoSyncRef.current = false;
+        markSpreadsheetHydrated(null, false);
+      }
     };
 
     window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
     };
   }, []);
 
@@ -563,15 +621,34 @@ function PayrollAppContent() {
     users: users.length
   }), [employees.length, dependents.length, timekeepings.length, specialAllowances.length, mealRegistrations.length, users.length]);
 
+  const autoSyncInFlightRef = useRef(false);
+  const pendingAutoSyncRef = useRef(false);
+  const autoSyncTimerRef = useRef<number | null>(null);
+  const latestCanAutoSyncRef = useRef(false);
+
+  const abortAutoSync = useCallback(() => {
+    if (autoSyncTimerRef.current) {
+      window.clearTimeout(autoSyncTimerRef.current);
+      autoSyncTimerRef.current = null;
+    }
+    pendingAutoSyncRef.current = false;
+    latestCanAutoSyncRef.current = false;
+  }, []);
+
   const runWithoutDirtyMark = useCallback((fn: () => void) => {
+    const seq = ++dirtySuppressSeqRef.current;
     skipDirtyMarkRef.current = true;
     fn();
     window.setTimeout(() => {
-      skipDirtyMarkRef.current = false;
-    }, 60);
+      if (dirtySuppressSeqRef.current === seq) {
+        skipDirtyMarkRef.current = false;
+      }
+    }, 120);
   }, []);
 
   const clearWorkspaceData = useCallback(() => {
+    abortAutoSync();
+    fullSyncNeededRef.current = false;
     runWithoutDirtyMark(() => {
       setSettings(sanitizeSettings(EMPTY_SETTINGS));
       setEmployees([]);
@@ -582,7 +659,7 @@ function PayrollAppContent() {
       setTimekeepings([]);
       setActivityLogs([]);
     });
-  }, [runWithoutDirtyMark]);
+  }, [abortAutoSync, runWithoutDirtyMark]);
 
   const logActivity = useCallback((
     module: string,
@@ -641,6 +718,8 @@ function PayrollAppContent() {
     imported: Partial<FullPayrollData> & { remoteModifiedTime?: string | null },
     spreadsheetInfo?: { id: string; name?: string | null; modifiedTime?: string | null }
   ) => {
+    abortAutoSync();
+    fullSyncNeededRef.current = false;
     runWithoutDirtyMark(() => {
       if (imported.settings !== undefined) setSettings(sanitizeSettings(imported.settings));
       if (imported.employees !== undefined) setEmployees(sanitizeEmployees(imported.employees));
@@ -658,7 +737,15 @@ function PayrollAppContent() {
     const targetId = spreadsheetInfo?.id || syncState.spreadsheetId;
     if (targetId) {
       const cleanId = extractSpreadsheetId(targetId);
-      markSpreadsheetHydrated(cleanId, true);
+      isLoggingOutOrClosingRef.current = false;
+      markSpreadsheetHydrated(cleanId, true, {
+        employeeCount: imported.employees?.length ?? employees.length,
+        dependentCount: imported.dependents?.length ?? dependents.length,
+        timekeepingCount: imported.timekeepings?.length ?? timekeepings.length,
+        hasCompanyName: Boolean((imported.settings?.companyName ?? settings.companyName)?.trim())
+      });
+      hydrationStatusRef.current = 'ready';
+      hydratedSpreadsheetIdRef.current = cleanId;
       setHydrationStatus('ready');
       setHydratedSpreadsheetId(cleanId);
       setHydrationError(null);
@@ -669,14 +756,18 @@ function PayrollAppContent() {
         lastRemoteModifiedTime: imported.remoteModifiedTime || spreadsheetInfo?.modifiedTime || prev.lastRemoteModifiedTime
       }));
     }
-  }, [runWithoutDirtyMark, syncOfficialUsersFromSheet, syncState.spreadsheetId]);
+  }, [abortAutoSync, runWithoutDirtyMark, syncOfficialUsersFromSheet, syncState.spreadsheetId, employees.length, dependents.length, timekeepings.length, settings.companyName]);
 
   // Handler: Apply new company clean blank database
   const handleApplyNewCompanyData = (
     newData: FullPayrollData,
     spreadsheetInfo?: { id: string; url: string; title: string; modifiedTime?: string | null }
   ) => {
+    abortAutoSync();
+    loadRequestSeqRef.current += 1;
     deletedIdsRef.current.clear();
+    fullSyncNeededRef.current = false;
+    isLoggingOutOrClosingRef.current = false;
     try {
       localStorage.removeItem('payroll_company_address');
       localStorage.removeItem('payroll_company_phone');
@@ -714,7 +805,14 @@ function PayrollAppContent() {
         name: spreadsheetInfo.title,
         url: spreadsheetInfo.url
       });
-      markSpreadsheetHydrated(cleanId, true);
+      markSpreadsheetHydrated(cleanId, true, {
+        employeeCount: newData.employees?.length || 0,
+        dependentCount: newData.dependents?.length || 0,
+        timekeepingCount: newData.timekeepings?.length || 0,
+        hasCompanyName: Boolean(newData.settings?.companyName?.trim())
+      });
+      hydrationStatusRef.current = 'ready';
+      hydratedSpreadsheetIdRef.current = cleanId;
       setHydrationStatus('ready');
       setHydratedSpreadsheetId(cleanId);
       setHydrationError(null);
@@ -740,7 +838,14 @@ function PayrollAppContent() {
     spreadsheetName?: string
   ): Promise<boolean> => {
     const cleanId = extractSpreadsheetId(spreadsheetId);
+    const reqSeq = ++loadRequestSeqRef.current;
+
+    abortAutoSync();
+    isLoggingOutOrClosingRef.current = false;
+    fullSyncNeededRef.current = false;
     markSpreadsheetHydrated(null, false);
+    hydrationStatusRef.current = 'loading';
+    hydratedSpreadsheetIdRef.current = null;
     setHydrationStatus('loading');
     setHydratedSpreadsheetId(null);
     setHydrationError(null);
@@ -748,14 +853,29 @@ function PayrollAppContent() {
     setSyncState(prev => ({
       ...prev,
       isDataLoaded: false,
-      loadedSpreadsheetId: null
+      loadedSpreadsheetId: null,
+      hasUnsyncedChanges: false
     }));
     deletedIdsRef.current.clear();
 
     try {
       const fullData = await importFullDataFromGoogleSheets(cleanId);
+      // Hủy bỏ kết quả cũ nếu người dùng đã đổi file hoặc đăng xuất trong lúc đang nạp
+      if (loadRequestSeqRef.current !== reqSeq || isLoggingOutOrClosingRef.current) {
+        markSpreadsheetHydrated(null, false);
+        return false;
+      }
+
       if (fullData) {
         const nextSettings = sanitizeSettings(fullData.settings);
+        const sanitizedEmps = sanitizeEmployees(fullData.employees ?? []);
+        const sanitizedDeps = sanitizeDependents(fullData.dependents ?? []);
+        const sanitizedIns = sanitizeInsurances(fullData.insurances ?? []);
+        const sanitizedMeals = sanitizeMealRegistrations(fullData.mealRegistrations ?? []);
+        const sanitizedAllowances = sanitizeSpecialAllowances(fullData.specialAllowances ?? []);
+        const sanitizedTks = sanitizeTimekeepings(fullData.timekeepings ?? []);
+        const sanitizedLogs = sanitizeActivityLogs(fullData.activityLogs ?? []);
+
         try {
           localStorage.removeItem('payroll_company_address');
           localStorage.removeItem('payroll_company_phone');
@@ -763,13 +883,13 @@ function PayrollAppContent() {
 
         runWithoutDirtyMark(() => {
           setSettings(nextSettings);
-          setEmployees(sanitizeEmployees(fullData.employees ?? []));
-          setDependents(sanitizeDependents(fullData.dependents ?? []));
-          setInsurances(sanitizeInsurances(fullData.insurances ?? []));
-          setMealRegistrations(sanitizeMealRegistrations(fullData.mealRegistrations ?? []));
-          setSpecialAllowances(sanitizeSpecialAllowances(fullData.specialAllowances ?? []));
-          setTimekeepings(sanitizeTimekeepings(fullData.timekeepings ?? []));
-          setActivityLogs(sanitizeActivityLogs(fullData.activityLogs ?? []));
+          setEmployees(sanitizedEmps);
+          setDependents(sanitizedDeps);
+          setInsurances(sanitizedIns);
+          setMealRegistrations(sanitizedMeals);
+          setSpecialAllowances(sanitizedAllowances);
+          setTimekeepings(sanitizedTks);
+          setActivityLogs(sanitizedLogs);
           if (fullData.users && fullData.users.length > 0) {
             syncOfficialUsersFromSheet(fullData.users);
           } else {
@@ -785,7 +905,14 @@ function PayrollAppContent() {
           name: sheetTitle,
           url: sheetUrl
         });
-        markSpreadsheetHydrated(cleanId, true);
+        markSpreadsheetHydrated(cleanId, true, {
+          employeeCount: sanitizedEmps.length,
+          dependentCount: sanitizedDeps.length,
+          timekeepingCount: sanitizedTks.length,
+          hasCompanyName: Boolean(nextSettings.companyName?.trim())
+        });
+        hydrationStatusRef.current = 'ready';
+        hydratedSpreadsheetIdRef.current = cleanId;
         setHydrationStatus('ready');
         setHydratedSpreadsheetId(cleanId);
         setHydrationError(null);
@@ -804,14 +931,25 @@ function PayrollAppContent() {
         }));
         return true;
       }
-      setHydrationStatus('error');
-      setHydratedSpreadsheetId(null);
-      setHydrationError('Không nhận được dữ liệu từ Google Sheets.');
+
+      if (loadRequestSeqRef.current === reqSeq) {
+        markSpreadsheetHydrated(null, false);
+        hydrationStatusRef.current = 'error';
+        hydratedSpreadsheetIdRef.current = null;
+        setHydrationStatus('error');
+        setHydratedSpreadsheetId(null);
+        setHydrationError('Không nhận được dữ liệu từ Google Sheets.');
+      }
       return false;
     } catch (err: any) {
+      if (loadRequestSeqRef.current !== reqSeq) {
+        return false;
+      }
       const errMsg = err?.message || 'Lỗi khi nạp dữ liệu từ Google Sheets';
       const isAuthErr = !hasValidGoogleToken() || errMsg.includes('Chưa đăng nhập Google') || errMsg.includes('hết hạn');
       markSpreadsheetHydrated(null, false);
+      hydrationStatusRef.current = 'error';
+      hydratedSpreadsheetIdRef.current = null;
       setHydrationStatus('error');
       setHydratedSpreadsheetId(null);
       setHydrationError(errMsg);
@@ -820,13 +958,14 @@ function PayrollAppContent() {
         isConnected: isAuthErr ? false : prev.isConnected,
         isDataLoaded: false,
         loadedSpreadsheetId: null,
+        hasUnsyncedChanges: false,
         syncMessage: isAuthErr
           ? 'Phiên đăng nhập Google đã hết hạn. Vui lòng kết nối lại tài khoản Google.'
           : errMsg
       }));
       return false;
     }
-  }, [runWithoutDirtyMark, clearWorkspaceData, syncOfficialUsersFromSheet, resetOfficialUsersForNewDatabase]);
+  }, [abortAutoSync, runWithoutDirtyMark, clearWorkspaceData, syncOfficialUsersFromSheet, resetOfficialUsersForNewDatabase]);
 
   const hasAutoLoadedOnStartupRef = useRef(false);
   useEffect(() => {
@@ -1382,8 +1521,10 @@ function PayrollAppContent() {
   const isWorkspaceHydrated =
     Boolean(syncState.spreadsheetId) &&
     hydrationStatus === 'ready' &&
+    Boolean(syncState.isDataLoaded) &&
     hydratedSpreadsheetId === extractSpreadsheetId(syncState.spreadsheetId || '') &&
     isSpreadsheetHydrated(syncState.spreadsheetId);
+  isWorkspaceHydratedForUnloadRef.current = isWorkspaceHydrated;
 
   // Record user login activity once authenticated & workspace hydrated
   const prevLoggedUserIdRef = useRef<string | null>(null);
@@ -1403,28 +1544,56 @@ function PayrollAppContent() {
     }
   }, [isAuthenticated, isWorkspaceHydrated, currentUser, syncState.spreadsheetName, logActivity]);
 
+  // Đánh dấu cần đồng bộ toàn bộ bảng tính chỉ khi dữ liệu nghiệp vụ/cấu hình thực sự thay đổi sau khi nạp xong
+  useEffect(() => {
+    if (skipDirtyMarkRef.current) return;
+    if (isWorkspaceHydrated) {
+      fullSyncNeededRef.current = true;
+    }
+  }, [settings, employees, dependents, insurances, mealRegistrations, specialAllowances, timekeepings, users, isWorkspaceHydrated]);
+
   // Serialized debounced automatic sync to Google Sheets whenever any module data/settings changes
-  const autoSyncInFlightRef = useRef(false);
-  const pendingAutoSyncRef = useRef(false);
-  const autoSyncTimerRef = useRef<number | null>(null);
   const latestFullPayrollDataRef = useRef(fullPayrollData);
   latestFullPayrollDataRef.current = fullPayrollData;
   const latestSpreadsheetIdRef = useRef(syncState.spreadsheetId);
   latestSpreadsheetIdRef.current = syncState.spreadsheetId;
-  const latestCanAutoSyncRef = useRef(false);
+  const latestSyncConnectedRef = useRef(syncState.isConnected);
+  latestSyncConnectedRef.current = syncState.isConnected;
   latestCanAutoSyncRef.current =
     isAuthenticated &&
     !isDemoMode &&
+    !isLoggingOutOrClosingRef.current &&
     isWorkspaceHydrated &&
     syncState.isConnected &&
     hasValidGoogleToken() &&
     isNetworkOnline &&
     !isSyncModalOpen &&
+    !isLogoutConfirmOpen &&
     Boolean(syncState.spreadsheetId);
+
+  useEffect(() => {
+    if (!isWorkspaceHydrated || isSyncModalOpen || isLogoutConfirmOpen || !isAuthenticated) {
+      abortAutoSync();
+    }
+  }, [isWorkspaceHydrated, isSyncModalOpen, isLogoutConfirmOpen, isAuthenticated, abortAutoSync]);
 
   const executeAutoSync = useCallback(async () => {
     const targetSheetId = latestSpreadsheetIdRef.current;
-    if (!latestCanAutoSyncRef.current || !targetSheetId) return;
+    const cleanTargetId = targetSheetId ? extractSpreadsheetId(targetSheetId) : '';
+    const isStrictlyReady =
+      latestCanAutoSyncRef.current &&
+      !isLoggingOutOrClosingRef.current &&
+      Boolean(cleanTargetId) &&
+      hydrationStatusRef.current === 'ready' &&
+      hydratedSpreadsheetIdRef.current === cleanTargetId &&
+      isSpreadsheetHydrated(cleanTargetId) &&
+      latestSyncConnectedRef.current &&
+      hasValidGoogleToken();
+
+    if (!isStrictlyReady || !targetSheetId) {
+      abortAutoSync();
+      return;
+    }
 
     if (autoSyncInFlightRef.current) {
       pendingAutoSyncRef.current = true;
@@ -1435,7 +1604,20 @@ function PayrollAppContent() {
     setSyncState(prev => (prev.isSyncing ? prev : { ...prev, isSyncing: true }));
 
     try {
-      const res = await exportDataToGoogleSheets(targetSheetId, latestFullPayrollDataRef.current);
+      const shouldSyncFullWorkbook = fullSyncNeededRef.current;
+      const res = shouldSyncFullWorkbook
+        ? await exportDataToGoogleSheets(targetSheetId, latestFullPayrollDataRef.current, {
+            allowEmptyEmployeeOverwrite: deletedIdsRef.current.size > 0
+          })
+        : await syncActivityLogsOnlyToSheet(
+            targetSheetId,
+            latestFullPayrollDataRef.current.activityLogs || []
+          );
+
+      if (shouldSyncFullWorkbook) {
+        fullSyncNeededRef.current = false;
+      }
+
       const nowStr = new Date().toLocaleTimeString('vi-VN') + ' ' + new Date().toLocaleDateString('vi-VN');
       setSyncState(prev => ({
         ...prev,
@@ -1444,7 +1626,9 @@ function PayrollAppContent() {
         lastRemoteModifiedTime: res.modifiedTime,
         lastSyncTime: nowStr,
         syncSuccess: true,
-        syncMessage: `Đã tự động đồng bộ (${res.totalUpdatedCells} ô) lúc ${nowStr}`
+        syncMessage: shouldSyncFullWorkbook
+          ? `Đã tự động đồng bộ (${res.totalUpdatedCells} ô) lúc ${nowStr}`
+          : `Đã ghi nhận nhật ký phiên làm việc lên Google Sheets lúc ${nowStr}`
       }));
     } catch (err: any) {
       console.warn('Tự động đồng bộ Google Sheets thất bại:', err);
@@ -1454,7 +1638,13 @@ function PayrollAppContent() {
       }));
     } finally {
       autoSyncInFlightRef.current = false;
-      if (pendingAutoSyncRef.current) {
+      if (
+        pendingAutoSyncRef.current &&
+        latestCanAutoSyncRef.current &&
+        !isLoggingOutOrClosingRef.current &&
+        hydrationStatusRef.current === 'ready' &&
+        isSpreadsheetHydrated(latestSpreadsheetIdRef.current)
+      ) {
         pendingAutoSyncRef.current = false;
         if (autoSyncTimerRef.current) {
           window.clearTimeout(autoSyncTimerRef.current);
@@ -1462,20 +1652,24 @@ function PayrollAppContent() {
         autoSyncTimerRef.current = window.setTimeout(() => {
           executeAutoSync();
         }, 600);
+      } else {
+        pendingAutoSyncRef.current = false;
       }
     }
-  }, []);
+  }, [abortAutoSync]);
 
   useEffect(() => {
     if (
       skipDirtyMarkRef.current ||
       !isAuthenticated ||
       isDemoMode ||
+      isLoggingOutOrClosingRef.current ||
       !isWorkspaceHydrated ||
       !syncState.isConnected ||
       !hasValidGoogleToken() ||
       !isNetworkOnline ||
       isSyncModalOpen ||
+      isLogoutConfirmOpen ||
       !syncState.spreadsheetId
     ) {
       return;
@@ -1511,6 +1705,7 @@ function PayrollAppContent() {
     syncState.spreadsheetId,
     isNetworkOnline,
     isSyncModalOpen,
+    isLogoutConfirmOpen,
     executeAutoSync
   ]);
 
@@ -1620,16 +1815,21 @@ function PayrollAppContent() {
               <button
                 type="button"
                 onClick={() => {
+                  isLoggingOutOrClosingRef.current = true;
+                  loadRequestSeqRef.current += 1;
+                  abortAutoSync();
                   markSpreadsheetHydrated(null, false);
+                  hydrationStatusRef.current = 'idle';
+                  hydratedSpreadsheetIdRef.current = null;
                   setHydrationStatus('idle');
                   setHydratedSpreadsheetId(null);
                   clearWorkspaceData();
-                  setSyncState(prev => ({ ...prev, isDataLoaded: false, loadedSpreadsheetId: null }));
+                  setSyncState(prev => ({ ...prev, isDataLoaded: false, loadedSpreadsheetId: null, hasUnsyncedChanges: false }));
                   logout();
                 }}
                 className="px-4 py-2.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-xs rounded-xl cursor-pointer"
               >
-                Đăng xuất
+                Đăng xuất an toàn
               </button>
             </div>
           </div>
@@ -1653,6 +1853,7 @@ function PayrollAppContent() {
         <Navbar
           settings={settings}
           syncState={syncState}
+          hydrationStatus={hydrationStatus}
           onOpenSync={() => setIsSyncModalOpen(true)}
           onToggleSidebar={() => setIsMobileSidebarOpen(prev => !prev)}
           isSidebarCollapsed={isSidebarCollapsed}
@@ -1950,6 +2151,8 @@ function PayrollAppContent() {
         onClose={() => setIsSyncModalOpen(false)}
         syncState={syncState}
         setSyncState={setSyncState}
+        hydrationStatus={hydrationStatus}
+        onAbortAutoSync={abortAutoSync}
         payrollData={fullPayrollData}
         deletedIds={deletedIdsRef.current}
         onDataImported={handleDataImported}
@@ -2014,9 +2217,14 @@ function PayrollAppContent() {
         onClose={() => setIsLogoutConfirmOpen(false)}
         syncState={syncState}
         setSyncState={setSyncState}
+        hydrationStatus={hydrationStatus}
+        onAbortAutoSync={abortAutoSync}
         payrollData={fullPayrollData}
         deletedIds={deletedIdsRef.current}
         onDirectLogout={() => {
+          isLoggingOutOrClosingRef.current = true;
+          loadRequestSeqRef.current += 1;
+          abortAutoSync();
           setIsLogoutConfirmOpen(false);
           if (syncState.spreadsheetId && !syncState.isDemoMode) {
             saveDatabaseConnectionToStorage({
@@ -2026,10 +2234,12 @@ function PayrollAppContent() {
             });
           }
           markSpreadsheetHydrated(null, false);
+          hydrationStatusRef.current = 'idle';
+          hydratedSpreadsheetIdRef.current = null;
           setHydrationStatus('idle');
           setHydratedSpreadsheetId(null);
           clearWorkspaceData();
-          setSyncState(prev => ({ ...prev, isDataLoaded: false, loadedSpreadsheetId: null }));
+          setSyncState(prev => ({ ...prev, isDataLoaded: false, loadedSpreadsheetId: null, hasUnsyncedChanges: false }));
           logout();
         }}
         onOpenSyncModal={() => {

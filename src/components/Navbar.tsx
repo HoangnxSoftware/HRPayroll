@@ -15,10 +15,12 @@ import { SystemSettings, GoogleSyncState, Employee } from '../types';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { UserProfileMenu } from './UserProfileMenu';
 import { getAvailableYears } from '../utils/payrollCalculator';
+import { isSpreadsheetHydrated } from '../services/googleSheetsService';
 
 interface NavbarProps {
   settings: SystemSettings;
   syncState: GoogleSyncState;
+  hydrationStatus?: 'idle' | 'loading' | 'ready' | 'error';
   onOpenSync: () => void;
   onToggleSidebar: () => void;
   isSidebarCollapsed?: boolean;
@@ -34,6 +36,7 @@ interface NavbarProps {
 export const Navbar: React.FC<NavbarProps> = ({
   settings,
   syncState,
+  hydrationStatus,
   onOpenSync,
   onToggleSidebar,
   isSidebarCollapsed = false,
@@ -54,7 +57,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   const isDataHydrated =
     Boolean(syncState.spreadsheetId) &&
     Boolean(syncState.isDataLoaded) &&
-    syncState.loadedSpreadsheetId === syncState.spreadsheetId;
+    syncState.loadedSpreadsheetId === syncState.spreadsheetId &&
+    (hydrationStatus ? hydrationStatus === 'ready' : true) &&
+    isSpreadsheetHydrated(syncState.spreadsheetId);
 
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-2xs">
@@ -180,7 +185,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                 syncState.isDemoMode
                   ? 'Dữ liệu mẫu nội bộ: Đã khóa đồng bộ Google Sheets'
                   : !isDataHydrated
-                    ? 'Chưa nạp xong dữ liệu từ Google Sheets — Khóa đẩy dữ liệu'
+                    ? hydrationStatus === 'loading'
+                      ? 'Đang nạp dữ liệu từ Google Sheets — Khóa đẩy dữ liệu'
+                      : 'Chưa nạp xong dữ liệu từ Google Sheets — Khóa đẩy dữ liệu'
                     : !syncState.isConnected
                       ? 'Kết nối Google Drive đã mất hoặc hết phiên — Nhấp để kết nối lại'
                       : syncState.hasUnsyncedChanges
@@ -203,7 +210,9 @@ export const Navbar: React.FC<NavbarProps> = ({
                 {syncState.isDemoMode
                   ? 'Dữ liệu mẫu (Khóa sync)'
                   : !isDataHydrated
-                    ? 'Chưa nạp xong dữ liệu'
+                    ? hydrationStatus === 'loading'
+                      ? 'Đang nạp dữ liệu...'
+                      : 'Chưa nạp xong dữ liệu'
                     : syncState.isSyncing
                       ? 'Đang tự động đồng bộ...'
                       : !syncState.isConnected

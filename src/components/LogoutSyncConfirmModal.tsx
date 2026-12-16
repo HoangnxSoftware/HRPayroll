@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   LogOut,
   X,
@@ -26,6 +26,8 @@ interface LogoutSyncConfirmModalProps {
   onClose: () => void;
   syncState: GoogleSyncState;
   setSyncState: React.Dispatch<React.SetStateAction<GoogleSyncState>>;
+  hydrationStatus?: 'idle' | 'loading' | 'ready' | 'error';
+  onAbortAutoSync?: () => void;
   payrollData: FullPayrollData;
   deletedIds?: Set<string>;
   onDirectLogout: () => void;
@@ -37,6 +39,8 @@ export const LogoutSyncConfirmModal: React.FC<LogoutSyncConfirmModalProps> = ({
   onClose,
   syncState,
   setSyncState,
+  hydrationStatus,
+  onAbortAutoSync,
   payrollData,
   deletedIds,
   onDirectLogout,
@@ -47,14 +51,21 @@ export const LogoutSyncConfirmModal: React.FC<LogoutSyncConfirmModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
 
-  if (!isOpen) return null;
-
   const isDemo = Boolean(syncState.isDemoMode) || localStorage.getItem('payroll_is_demo_mode') === 'true';
   const isHydratedReady =
     Boolean(syncState.spreadsheetId) &&
     Boolean(syncState.isDataLoaded) &&
     syncState.loadedSpreadsheetId === syncState.spreadsheetId &&
+    (hydrationStatus ? hydrationStatus === 'ready' : true) &&
     isSpreadsheetHydrated(syncState.spreadsheetId);
+
+  useEffect(() => {
+    if (isOpen) {
+      onAbortAutoSync?.();
+    }
+  }, [isOpen, onAbortAutoSync]);
+
+  if (!isOpen) return null;
 
   const canPushOnLogout = !isDemo && isHydratedReady && syncState.isConnected && hasValidGoogleToken();
 
@@ -80,12 +91,15 @@ export const LogoutSyncConfirmModal: React.FC<LogoutSyncConfirmModalProps> = ({
 
       saveDatabaseConnectionToStorage({ id: sheetId, name: sheetName, url: sheetUrl });
 
+      onAbortAutoSync?.();
       setSyncStatusText('Đang kiểm tra thay đổi 2 chiều trên Google Sheets...');
       const remoteData = await importFullDataFromGoogleSheets(sheetId);
       const mergeSummary = mergeTwoWayPayrollData(payrollData, remoteData, deletedIds);
 
       setSyncStatusText('Đang đẩy toàn bộ dữ liệu đồng bộ 2 chiều lên Google Sheets...');
-      const res = await exportDataToGoogleSheets(sheetId, mergeSummary.mergedData);
+      const res = await exportDataToGoogleSheets(sheetId, mergeSummary.mergedData, {
+        allowEmptyEmployeeOverwrite: Boolean(deletedIds && deletedIds.size > 0)
+      });
 
       const nowStr = new Date().toLocaleTimeString('vi-VN') + ' ' + new Date().toLocaleDateString('vi-VN');
       localStorage.setItem('payroll_is_demo_mode', 'false');
@@ -164,10 +178,16 @@ export const LogoutSyncConfirmModal: React.FC<LogoutSyncConfirmModalProps> = ({
             <div className="p-4 bg-rose-50 border-2 border-rose-300 rounded-2xl text-xs space-y-2">
               <div className="flex items-center gap-2 font-black text-rose-800 text-sm">
                 <Lock className="w-5 h-5 text-rose-600 shrink-0" />
-                <span>Không Cho Phép Đẩy Dữ Liệu Lên Google Sheets</span>
+                <span>
+                  {hydrationStatus === 'loading'
+                    ? 'Đang Nạp Dữ Liệu — Khóa Đẩy & Đồng Bộ 2 Chiều'
+                    : 'Không Cho Phép Đẩy Dữ Liệu Lên Google Sheets'}
+                </span>
               </div>
               <p className="text-rose-700 leading-relaxed">
-                Dữ liệu từ Google Sheets chưa được nạp xong trong phiên hiện tại. Để bảo vệ dữ liệu gốc, hệ thống khóa đẩy dữ liệu lên trước khi đăng xuất.
+                {hydrationStatus === 'loading'
+                  ? 'Quá trình nạp dữ liệu từ Google Sheets chưa hoàn tất. Hệ thống tự động hủy đồng bộ ngầm và khóa đẩy dữ liệu lên / đồng bộ 2 chiều để tránh ghi đè làm mất dữ liệu gốc.'
+                  : 'Dữ liệu từ Google Sheets chưa được nạp xong trong phiên hiện tại. Để bảo vệ dữ liệu gốc, hệ thống khóa đẩy dữ liệu lên và đồng bộ 2 chiều trước khi đăng xuất.'}
               </p>
             </div>
           ) : !syncState.isConnected || !hasValidGoogleToken() ? (
@@ -281,6 +301,7 @@ export const LogoutSyncConfirmModal: React.FC<LogoutSyncConfirmModalProps> = ({
           <div className="flex items-center gap-2.5 pt-1">
             <button
               onClick={() => {
+                onAbortAutoSync?.();
                 onClose();
                 onDirectLogout();
               }}
@@ -288,7 +309,7 @@ export const LogoutSyncConfirmModal: React.FC<LogoutSyncConfirmModalProps> = ({
               className="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-200/80 hover:bg-red-50 hover:text-red-700 text-slate-700 font-bold rounded-xl text-xs transition-colors cursor-pointer disabled:opacity-50"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Đăng xuất luôn</span>
+              <span>{!canPushOnLogout ? 'Đăng xuất an toàn (không đẩy dữ liệu)' : 'Đăng xuất luôn'}</span>
             </button>
 
             <button
