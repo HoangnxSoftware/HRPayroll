@@ -12,6 +12,7 @@ import {
   Dependent,
   RelationshipType
 } from '../types';
+import { buildDepartmentHierarchy } from './departmentHelper';
 
 export interface ParsedEmployeeImportRow {
   rowIndex: number; // Số dòng trên Excel (1-based)
@@ -128,8 +129,22 @@ const matchExcelDepartment = (
   if (!trimmed) {
     return { departmentId: departments[0]?.id || '', matched: departments.length > 0 };
   }
-  const noAccent = stripViAccents(trimmed);
+  const tree = buildDepartmentHierarchy(departments);
+  // Hỗ trợ chuỗi phân cấp dạng "Khối sản xuất > Bộ phận máy > Tổ 1" hoặc "Khối sản xuất / Bộ phận máy / Tổ 1"
+  const pathSegments = raw.split(/[>›/\\]+/).map(s => normalizeExcelKey(s)).filter(Boolean);
+  const candidateLeaf = pathSegments.length > 1 ? pathSegments[pathSegments.length - 1] : trimmed;
+  const noAccent = stripViAccents(candidateLeaf);
+  const fullNoAccent = stripViAccents(pathSegments.join(' > '));
   const noPrefix = noAccent.replace(/^phong\s+/, '').trim();
+
+  // 0. Khớp đường dẫn phân cấp đầy đủ
+  if (pathSegments.length > 1) {
+    const pathExact = tree.find(item => {
+      const itemPathNoAcc = stripViAccents(item.pathNames.map(p => normalizeExcelKey(p)).join(' > '));
+      return itemPathNoAcc === fullNoAccent;
+    });
+    if (pathExact) return { departmentId: pathExact.department.id, matched: true };
+  }
 
   // 1. Khớp chính xác id, code, name hoặc "name (code)"
   const exact = departments.find(d => {
@@ -141,7 +156,11 @@ const matchExcelDepartment = (
       idNorm === trimmed ||
       codeNorm === trimmed ||
       nameNorm === trimmed ||
-      nameWithCode === trimmed
+      nameWithCode === trimmed ||
+      idNorm === candidateLeaf ||
+      codeNorm === candidateLeaf ||
+      nameNorm === candidateLeaf ||
+      nameWithCode === candidateLeaf
     );
   });
   if (exact) return { departmentId: exact.id, matched: true };

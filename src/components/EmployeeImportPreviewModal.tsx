@@ -11,6 +11,7 @@ import {
 import { Department, Employee, Position, SalaryCalculationBasis, WorkStatus } from '../types';
 import { ParsedEmployeeImportRow } from '../utils/excelHelper';
 import { formatVND } from '../utils/payrollCalculator';
+import { buildDepartmentHierarchy, getDepartmentOptionLabel } from '../utils/departmentHelper';
 
 interface EmployeeImportPreviewModalProps {
   isOpen: boolean;
@@ -498,9 +499,9 @@ export const EmployeeImportPreviewModal: React.FC<EmployeeImportPreviewModalProp
                           }`}
                         >
                           {missingDep && <option value="">-- Chọn phòng ban --</option>}
-                          {departments.map(d => (
-                            <option key={d.id} value={d.id}>
-                              {d.name}
+                          {buildDepartmentHierarchy(departments).map(item => (
+                            <option key={item.department.id} value={item.department.id}>
+                              {getDepartmentOptionLabel(item)}
                             </option>
                           ))}
                         </select>

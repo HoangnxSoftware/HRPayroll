@@ -17,10 +17,12 @@ export type FixedDaysOffPolicy =
   | 'custom'; // Tự nhập số ngày công chuẩn
 
 export interface Department {
-
   id: string;
   code: string;
   name: string;
+  parentId?: string | null; // ID phòng ban / đơn vị cấp trên (trống hoặc null nếu là Cấp 1)
+  level?: number; // Cấp phòng ban (1, 2, 3...)
+  sortOrder?: number; // Thứ tự hiển thị cùng cấp
   managerName?: string;
   description?: string;
 }

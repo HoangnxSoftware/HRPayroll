@@ -22,6 +22,7 @@ import {
   Dependent 
 } from '../types';
 import { formatVND, formatNumber, getStandardWorkDaysForMonth } from '../utils/payrollCalculator';
+import { buildDepartmentHierarchy } from '../utils/departmentHelper';
 
 interface DashboardViewProps {
   employees: Employee[];
@@ -295,30 +296,70 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200">
               <tr>
-                <th className="px-6 py-3">Mã Phòng</th>
-                <th className="px-6 py-3">Tên Phòng Ban</th>
-                <th className="px-6 py-3">Trưởng Phòng</th>
+                <th className="px-6 py-3">Cấp</th>
+                <th className="px-6 py-3">Mã Đơn Vị</th>
+                <th className="px-6 py-3">Tên Phòng Ban / Bộ Phận</th>
+                <th className="px-6 py-3">Trưởng Đơn Vị</th>
                 <th className="px-6 py-3 text-center">Số Nhân Sự</th>
                 <th className="px-6 py-3 text-right">Tổng Lương Cơ Bản</th>
                 <th className="px-6 py-3 text-right">Tổng Thực Lĩnh (Net)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {(settings?.departments || []).map(dep => {
-                const depEmps = (employees || []).filter(e => e.departmentId === dep.id);
-                const depEmpIds = new Set(depEmps.map(e => e.id));
-                const depPayrolls = payrolls.filter(p => depEmpIds.has(p.employeeId));
-                const depBaseSum = depEmps.reduce((s, e) => s + e.baseSalary, 0);
+              {buildDepartmentHierarchy(settings?.departments || []).map(item => {
+                const dep = item.department;
+                const descendantSet = new Set(item.descendantIds);
+                const directEmps = (employees || []).filter(e => e.departmentId === dep.id);
+                const rolledUpEmps = (employees || []).filter(e => descendantSet.has(e.departmentId));
+                const rolledUpEmpIds = new Set(rolledUpEmps.map(e => e.id));
+                const depPayrolls = payrolls.filter(p => rolledUpEmpIds.has(p.employeeId));
+                const depBaseSum = rolledUpEmps.reduce((s, e) => s + e.baseSalary, 0);
                 const depNetSum = depPayrolls.reduce((s, p) => s + p.netSalary, 0);
 
                 return (
-                  <tr key={dep.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="px-6 py-3.5 font-mono font-bold text-slate-800">{dep.code}</td>
-                    <td className="px-6 py-3.5 font-semibold text-slate-900">{dep.name}</td>
+                  <tr
+                    key={dep.id}
+                    className={`transition-colors ${
+                      item.level === 1
+                        ? 'bg-slate-50/60 hover:bg-slate-100/70'
+                        : 'hover:bg-slate-50/80'
+                    }`}
+                  >
+                    <td className="px-6 py-3.5 font-mono text-[11px] font-bold text-slate-600 whitespace-nowrap tabular-nums">
+                      Cấp {item.level}
+                    </td>
+                    <td className="px-6 py-3.5 font-mono font-bold text-slate-800 whitespace-nowrap">{dep.code}</td>
+                    <td className="px-6 py-3.5">
+                      <div
+                        className={`flex items-center gap-1.5 ${
+                          item.level === 1 ? 'font-bold text-slate-950' : 'font-semibold text-slate-800'
+                        }`}
+                        style={{ paddingLeft: `${(item.level - 1) * 18}px` }}
+                        title={item.fullPathLabel}
+                      >
+                        {item.level > 1 && <span className="text-slate-400 font-normal">↳</span>}
+                        <span>{dep.name}</span>
+                      </div>
+                      {item.parentName && (
+                        <div
+                          className="text-[11px] text-slate-400 mt-0.5"
+                          style={{ paddingLeft: `${(item.level - 1) * 18 + 14}px` }}
+                        >
+                          {item.fullPathLabel}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-6 py-3.5 text-slate-600">{dep.managerName || '-'}</td>
-                    <td className="px-6 py-3.5 text-center font-bold text-slate-700">{depEmps.length}</td>
-                    <td className="px-6 py-3.5 text-right font-mono text-slate-700">{formatVND(depBaseSum)}</td>
-                    <td className="px-6 py-3.5 text-right font-mono font-bold text-emerald-700">{formatVND(depNetSum)}</td>
+                    <td className="px-6 py-3.5 text-center font-bold text-slate-700 tabular-nums">
+                      {rolledUpEmps.length}
+                      {item.childrenCount > 0 && directEmps.length !== rolledUpEmps.length && (
+                        <span className="block text-[10px] font-normal text-slate-400">
+                          ({directEmps.length} trực tiếp)
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-6 py-3.5 text-right font-mono text-slate-700 tabular-nums">{formatVND(depBaseSum)}</td>
+                    <td className="px-6 py-3.5 text-right font-mono font-bold text-emerald-700 tabular-nums">{formatVND(depNetSum)}</td>
                   </tr>
                 );
               })}

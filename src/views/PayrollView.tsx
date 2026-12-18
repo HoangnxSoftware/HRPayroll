@@ -33,6 +33,11 @@ import {
   GoogleSyncState 
 } from '../types';
 import { formatVND, isEmployeeActiveInMonth } from '../utils/payrollCalculator';
+import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 import { exportPayrollToExcel } from '../utils/excelHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
 
@@ -105,6 +110,11 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
     return dupSet;
   }, [employees]);
 
+  const filterDeptIdSet = useMemo(
+    () => (filterDepartment === 'all' ? null : getDepartmentDescendantIdSet(settings?.departments || [], filterDepartment)),
+    [settings?.departments, filterDepartment]
+  );
+
   // Nếu là vai trò Employee, chỉ xem phiếu lương của chính mình
   const displayPayrolls = currentUserRole === 'employee'
     ? payrolls.filter(p => p.employeeId === selectedEmployeeIdForSelf)
@@ -115,7 +125,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
         }
         const search = searchTerm.toLowerCase();
         const matchSearch = emp.fullName.toLowerCase().includes(search) || emp.employeeCode.toLowerCase().includes(search);
-        const matchDep = filterDepartment === 'all' || (p.effectiveDepartmentId || emp.departmentId) === filterDepartment;
+        const matchDep = !filterDeptIdSet || filterDeptIdSet.has(p.effectiveDepartmentId || emp.departmentId);
         const matchStatus = filterStatus === 'all' || p.paymentStatus === filterStatus;
         return matchSearch && matchDep && matchStatus;
       });
@@ -350,8 +360,10 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
               className="w-full px-3 py-2 border border-slate-300 rounded-lg"
             >
               <option value="all">Tất cả phòng ban</option>
-              {(settings?.departments || []).map(d => (
-                <option key={d.id} value={d.id}>{d.name}</option>
+              {buildDepartmentHierarchy(settings?.departments || []).map(item => (
+                <option key={item.department.id} value={item.department.id}>
+                  {getDepartmentOptionLabel(item)}
+                </option>
               ))}
             </select>
           </div>

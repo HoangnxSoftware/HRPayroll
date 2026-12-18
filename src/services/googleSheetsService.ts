@@ -37,6 +37,7 @@ import {
   normalizeToMonthKey,
   calculateStandardDaysFromPolicy
 } from '../utils/payrollCalculator';
+import { buildDepartmentHierarchy, normalizeDepartmentLevels } from '../utils/departmentHelper';
 import { hashPasswordForStorage } from '../utils/passwordUtils';
 
 export interface FullPayrollData {
@@ -595,23 +596,36 @@ export const exportDataToGoogleSheets = async (
     ['VI. TỔNG QUAN DANH MỤC HỆ THỐNG', 'Số bậc thuế lũy tiến từng phần', String((data.settings.taxBrackets || []).length), 'Xem chi tiết tab BieuThue_TNCN']
   ];
 
-  // 3.2 Sheet DanhMuc_PhongBan (Đồng bộ toàn bộ danh mục phòng ban có thể chỉnh sửa)
+  // 3.2 Sheet DanhMuc_PhongBan (Đồng bộ toàn bộ danh mục phòng ban phân cấp có thể chỉnh sửa)
+  const departmentTree = buildDepartmentHierarchy(data.settings.departments || []);
+  const depCodeMapById = new Map((data.settings.departments || []).map(d => [d.id, d.code]));
   const departmentHeader = [
     'Mã Phòng Ban',
     'Tên Phòng Ban',
     'Trưởng Phòng',
     'Mô Tả Chức Năng',
-    'ID Hệ Thống'
+    'ID Hệ Thống',
+    'Cấp',
+    'Mã Đơn Vị Cấp Trên',
+    'ID Đơn Vị Cấp Trên',
+    'Đường Dẫn Phân Cấp'
   ];
   const departmentRows = [
     departmentHeader,
-    ...data.settings.departments.map(d => [
-      d.code,
-      d.name,
-      d.managerName || '',
-      d.description || '',
-      d.id
-    ])
+    ...departmentTree.map(item => {
+      const d = item.department;
+      return [
+        d.code,
+        d.name,
+        d.managerName || '',
+        d.description || '',
+        d.id,
+        `Cấp ${item.level}`,
+        d.parentId ? (depCodeMapById.get(d.parentId) || '') : '',
+        d.parentId || '',
+        item.fullPathLabel
+      ];
+    })
   ];
 
   // 3.3 Sheet DanhMuc_ChucVu (Đồng bộ danh mục chức vụ có thể chỉnh sửa)
@@ -2225,7 +2239,7 @@ export const importFullDataFromGoogleSheets = async (
   const candidateRanges: Array<{ tab: string; range: string }> = [
     { tab: 'HeThong_CaiDat', range: 'HeThong_CaiDat!A1:D100' },
     { tab: 'CaiDat_HeThong', range: 'CaiDat_HeThong!A1:D100' },
-    { tab: 'DanhMuc_PhongBan', range: 'DanhMuc_PhongBan!A1:E500' },
+    { tab: 'DanhMuc_PhongBan', range: 'DanhMuc_PhongBan!A1:I500' },
     { tab: 'DanhMuc_ChucVu', range: 'DanhMuc_ChucVu!A1:D500' },
     { tab: 'NgayNghi_LeTet', range: 'NgayNghi_LeTet!A1:D500' },
     { tab: 'BieuThue_TNCN', range: 'BieuThue_TNCN!A1:G50' },
@@ -2533,21 +2547,48 @@ export const importFullDataFromGoogleSheets = async (
     };
   }
 
-  // 2. Đọc Danh Mục Phòng Ban (DanhMuc_PhongBan)
+  // 2. Đọc Danh Mục Phòng Ban Phân Cấp (DanhMuc_PhongBan)
   {
     const depRows = getTabRows('DanhMuc_PhongBan', 1);
     if (depRows.length > 0) {
-      const departments: Department[] = depRows
+      const rawDeps = depRows
         .filter(r => r && (r[0] || r[1]))
         .map((r, idx) => ({
           id: r[4] ? String(r[4]).trim() : `dep-imported-${idx + 1}`,
           code: String(r[0] || `PB-${idx + 1}`).trim().toUpperCase(),
           name: String(r[1] || `Phòng Ban ${idx + 1}`).trim(),
           managerName: r[2] ? String(r[2]).trim() : '',
-          description: r[3] ? String(r[3]).trim() : ''
+          description: r[3] ? String(r[3]).trim() : '',
+          rawLevel: r[5] ? String(r[5]).trim() : '',
+          rawParentCode: r[6] ? String(r[6]).trim().toUpperCase() : '',
+          rawParentId: r[7] ? String(r[7]).trim() : ''
         }));
-      if (departments.length > 0) {
-        result.settings.departments = departments;
+
+      const idSet = new Set(rawDeps.map(d => d.id));
+      const codeToIdMap = new Map(rawDeps.map(d => [d.code, d.id]));
+
+      const resolvedDeps: Department[] = rawDeps.map(d => {
+        let resolvedParentId: string | undefined;
+        if (d.rawParentId && d.rawParentId !== d.id && idSet.has(d.rawParentId)) {
+          resolvedParentId = d.rawParentId;
+        } else if (d.rawParentCode && codeToIdMap.has(d.rawParentCode)) {
+          const candidateId = codeToIdMap.get(d.rawParentCode)!;
+          if (candidateId !== d.id) {
+            resolvedParentId = candidateId;
+          }
+        }
+        return {
+          id: d.id,
+          code: d.code,
+          name: d.name,
+          parentId: resolvedParentId,
+          managerName: d.managerName,
+          description: d.description
+        };
+      });
+
+      if (resolvedDeps.length > 0) {
+        result.settings.departments = normalizeDepartmentLevels(resolvedDeps);
       }
     }
   }
@@ -3738,12 +3779,12 @@ export const mergeTwoWayPayrollData = (
   // Merge settings catalogs (local base + remote newly-added departments/positions/holidays/catalog)
   const mergedSettings: SystemSettings = { ...localData.settings };
   if (remoteData.settings) {
-    mergedSettings.departments = mergeByKey(
+    mergedSettings.departments = normalizeDepartmentLevels(mergeByKey(
       localData.settings.departments || [],
       remoteData.settings.departments,
       d => d.id || d.code.toLowerCase(),
       d => d.id
-    ).merged;
+    ).merged);
     mergedSettings.positions = mergeByKey(
       localData.settings.positions || [],
       remoteData.settings.positions,

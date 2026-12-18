@@ -43,6 +43,11 @@ import {
   WorkShift,
   MealRegistration
 } from '../types';
+import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 import { exportTimekeepingToExcel, exportMealAttendanceToExcel, exportOvertimeLogsToExcel } from '../utils/excelHelper';
 import { recalculateTimekeepingSummary, isEmployeeActiveInMonth, isMonthTimekept, getAvailableYears, getEffectiveWorkRecordForMonth, getStandardWorkDaysForMonth } from '../utils/payrollCalculator';
 import { useAuthRole } from '../context/AuthRoleContext';
@@ -328,7 +333,8 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
     const search = searchTerm.toLowerCase();
     const matchSearch = e.fullName.toLowerCase().includes(search) || e.employeeCode.toLowerCase().includes(search);
     const effectiveRecord = getEffectiveWorkRecordForMonth(e, year, month);
-    const matchDep = filterDepartment === 'all' || (effectiveRecord.departmentId || e.departmentId) === filterDepartment;
+    const allowedDeps = filterDepartment === 'all' ? null : getDepartmentDescendantIdSet(settings.departments, filterDepartment);
+    const matchDep = !allowedDeps || allowedDeps.has(effectiveRecord.departmentId || e.departmentId);
     
     // Filter by shift
     let matchShift = true;
@@ -525,9 +531,14 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
     applyFor: 'all' | 'department',
     deptId?: string
   ) => {
+    const resetDeptSet = applyFor === 'all' || !deptId ? null : getDepartmentDescendantIdSet(settings.departments, deptId);
     const activeEmps = employees
       .filter(e => isEmployeeActiveInMonth(e, month, year))
-      .filter(e => applyFor === 'all' || e.departmentId === deptId);
+      .filter(e => {
+        if (!resetDeptSet) return true;
+        const eff = getEffectiveWorkRecordForMonth(e, year, month);
+        return resetDeptSet.has(eff.departmentId || e.departmentId);
+      });
 
     if (activeEmps.length === 0) {
       alert('Không có nhân viên phù hợp trong kỳ này để thực hiện Reset.');
@@ -1016,9 +1027,14 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
   const handleApplyBatchShift = (e: React.FormEvent) => {
     e.preventDefault();
     const { shift, applyFor, departmentId } = batchShiftConfig;
+    const shiftDeptSet = applyFor === 'all' ? null : getDepartmentDescendantIdSet(settings.departments, departmentId);
     const targetEmps = employees
       .filter(e => isEmployeeActiveInMonth(e, month, year))
-      .filter(emp => applyFor === 'all' || emp.departmentId === departmentId);
+      .filter(emp => {
+        if (!shiftDeptSet) return true;
+        const eff = getEffectiveWorkRecordForMonth(emp, year, month);
+        return shiftDeptSet.has(eff.departmentId || emp.departmentId);
+      });
 
     const shiftHours = getShiftInfo(shift).standardHours;
 
@@ -1108,7 +1124,11 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
                               emp.employeeCode.toLowerCase().includes(searchTerm.toLowerCase());
           if (!matchSearch) continue;
         }
-        if (filterDepartment !== 'all' && emp.departmentId !== filterDepartment) continue;
+        if (filterDepartment !== 'all') {
+          const allowedDeps = getDepartmentDescendantIdSet(settings.departments, filterDepartment);
+          const eff = getEffectiveWorkRecordForMonth(emp, year, month);
+          if (!allowedDeps.has(eff.departmentId || emp.departmentId)) continue;
+        }
         if (filterShift !== 'all' && shift !== filterShift) continue;
         if (filterOnlyOt && totalOt <= 0) continue;
 
@@ -1627,8 +1647,10 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
               className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs"
             >
               <option value="all">Tất cả phòng ban</option>
-              {settings.departments.map(d => (
-                <option key={d.id} value={d.id}>{d.name}</option>
+              {buildDepartmentHierarchy(settings.departments).map(item => (
+                <option key={item.department.id} value={item.department.id}>
+                  {getDepartmentOptionLabel(item)}
+                </option>
               ))}
             </select>
           </div>
@@ -3310,8 +3332,10 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
                     onChange={e => setBatchShiftConfig({ ...batchShiftConfig, departmentId: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                   >
-                    {settings.departments.map(d => (
-                      <option key={d.id} value={d.id}>{d.name}</option>
+                    {buildDepartmentHierarchy(settings.departments).map(item => (
+                      <option key={item.department.id} value={item.department.id}>
+                        {getDepartmentOptionLabel(item)}
+                      </option>
                     ))}
                   </select>
                 </div>
@@ -3454,8 +3478,10 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
                     onChange={e => setResetConfig({ ...resetConfig, departmentId: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs bg-white focus:ring-2 focus:ring-rose-500 outline-none"
                   >
-                    {settings.departments.map(d => (
-                      <option key={d.id} value={d.id}>{d.name}</option>
+                    {buildDepartmentHierarchy(settings.departments).map(item => (
+                      <option key={item.department.id} value={item.department.id}>
+                        {getDepartmentOptionLabel(item)}
+                      </option>
                     ))}
                   </select>
                 </div>

@@ -9,6 +9,7 @@ import {
   ActivityLogEntry
 } from '../types';
 import { EMPTY_SETTINGS } from '../data/initialData';
+import { normalizeDepartmentLevels } from './departmentHelper';
 
 /**
  * Đảm bảo cài đặt hệ thống (SystemSettings) luôn đúng kiểu dữ liệu,
@@ -46,6 +47,8 @@ export function sanitizeSettings(incoming?: Partial<SystemSettings> | null): Sys
 
   if (!Array.isArray(base.departments)) {
     base.departments = [];
+  } else {
+    base.departments = normalizeDepartmentLevels(base.departments);
   }
   if (!Array.isArray(base.positions)) {
     base.positions = [];

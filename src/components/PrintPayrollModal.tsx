@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Printer, X, FileSpreadsheet, Building, Layers, Download } from 'lucide-react';
 import { Employee, PayrollRecord, SystemSettings, Department } from '../types';
 import { formatVND, getStandardWorkDaysForMonth, getInsuranceRatesForMonth } from '../utils/payrollCalculator';
+import { buildDepartmentHierarchy, getDepartmentDescendantIdSet, getDepartmentOptionLabel } from '../utils/departmentHelper';
 import * as XLSX from 'xlsx';
 
 interface PrintPayrollModalProps {
@@ -55,8 +56,9 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
   const departmentsWithPayrolls = useMemo(() => {
     const map = new Map<string, { department: Department; payrolls: PayrollRecord[] }>();
     
-    (settings?.departments || []).forEach(dep => {
-      map.set(dep.id, { department: dep, payrolls: [] });
+    const departmentTree = buildDepartmentHierarchy(settings?.departments || []);
+    departmentTree.forEach(item => {
+      map.set(item.department.id, { department: item.department, payrolls: [] });
     });
 
     const otherPayrolls: PayrollRecord[] = [];
@@ -100,11 +102,13 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
 
   const currentPayrolls = useMemo(() => {
     if (selectedDepartmentId === 'all') return payrolls || [];
+    const allowedDeptIds = getDepartmentDescendantIdSet(settings?.departments || [], selectedDepartmentId);
     return (payrolls || []).filter(p => {
       const emp = empMap.get(p.employeeId);
-      return emp?.departmentId === selectedDepartmentId;
+      const depId = p.effectiveDepartmentId || emp?.departmentId || '';
+      return allowedDeptIds.has(depId);
     });
-  }, [selectedDepartmentId, payrolls, empMap]);
+  }, [selectedDepartmentId, payrolls, empMap, settings?.departments]);
 
   // QUAN TRỌNG: Chỉ return null sau khi tất cả React Hooks đã được thực thi
   if (!isOpen) return null;
@@ -532,11 +536,17 @@ export const PrintPayrollModal: React.FC<PrintPayrollModalProps> = ({
                 className="bg-slate-950 text-white text-xs border border-slate-600 rounded-lg px-2.5 py-1 focus:outline-hidden focus:ring-1 focus:ring-emerald-500 cursor-pointer font-medium"
               >
                 <option value="all">Tất cả phòng ban ({payrolls.length} người)</option>
-                {(settings?.departments || []).map(dep => {
-                  const count = (payrolls || []).filter(p => empMap.get(p.employeeId)?.departmentId === dep.id).length;
+                {buildDepartmentHierarchy(settings?.departments || []).map(item => {
+                  const dep = item.department;
+                  const descSet = new Set(item.descendantIds);
+                  const count = (payrolls || []).filter(p => {
+                    const emp = empMap.get(p.employeeId);
+                    const depId = p.effectiveDepartmentId || emp?.departmentId || '';
+                    return descSet.has(depId);
+                  }).length;
                   return (
                     <option key={dep.id} value={dep.id}>
-                      {dep.name} ({count} người)
+                      {getDepartmentOptionLabel(item)} ({count} người)
                     </option>
                   );
                 })}

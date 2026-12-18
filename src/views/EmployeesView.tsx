@@ -33,6 +33,7 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import { Employee, Department, Position, SystemSettings, WorkHistoryItem, WorkStatus, SalaryCalculationBasis, InsuranceRecord } from '../types';
+import { buildDepartmentHierarchy, getDepartmentDescendantIdSet, getDepartmentOptionLabel } from '../utils/departmentHelper';
 import {
   formatVND,
   getEmployeeWorkStatusDetails,
@@ -545,6 +546,11 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     setIsBatchContractsModalOpen(true);
   };
 
+  const filterDeptIdSet = useMemo(
+    () => (filterDepartment === 'all' ? null : getDepartmentDescendantIdSet(departments, filterDepartment)),
+    [departments, filterDepartment]
+  );
+
   const baseFilteredEmployees = employees.filter(emp => {
     const matchSearch = 
       emp.fullName.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -552,7 +558,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
       emp.idCardNumber.includes(searchTerm) ||
       (emp.phoneNumber && emp.phoneNumber.includes(searchTerm));
 
-    const matchDep = filterDepartment === 'all' || emp.departmentId === filterDepartment;
+    const matchDep = !filterDeptIdSet || filterDeptIdSet.has(emp.departmentId);
     const matchStatus = filterStatus === 'all' || emp.workStatus === filterStatus;
     const matchDupe = !filterDuplicateCccdOnly || duplicateCccdSet.has((emp.idCardNumber || '').trim());
 
@@ -887,8 +893,10 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
             className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
           >
             <option value="all">Tất cả phòng ban</option>
-            {departments.map(d => (
-              <option key={d.id} value={d.id}>{d.name}</option>
+            {buildDepartmentHierarchy(departments).map(item => (
+              <option key={item.department.id} value={item.department.id}>
+                {getDepartmentOptionLabel(item)}
+              </option>
             ))}
           </select>
         </div>
@@ -1792,8 +1800,10 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
                           onChange={e => setWorkHistoryForm({ ...workHistoryForm, departmentId: e.target.value })}
                           className="w-full px-3 py-1.5 border border-slate-300 rounded-lg bg-white text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                         >
-                          {departments.map(d => (
-                            <option key={d.id} value={d.id}>{d.name}</option>
+                          {buildDepartmentHierarchy(departments).map(item => (
+                            <option key={item.department.id} value={item.department.id}>
+                              {getDepartmentOptionLabel(item)}
+                            </option>
                           ))}
                         </select>
                       </div>

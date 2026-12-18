@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { Employee, PayrollRecord, SystemSettings } from '../types';
 import { formatVND } from '../utils/payrollCalculator';
+import { buildDepartmentHierarchy, getDepartmentDescendantIdSet, getDepartmentOptionLabel } from '../utils/departmentHelper';
 import * as XLSX from 'xlsx';
 
 interface SinglePayslipCardProps {
@@ -334,8 +335,11 @@ export const PrintSlipModal: React.FC<PrintSlipModalProps> = ({
 
   // Lọc danh sách nhân viên trong bảng chọn
   const filteredAvailableEmployees = useMemo(() => {
+    const allowedDeps = filterDep === 'all' ? null : getDepartmentDescendantIdSet(settings?.departments || [], filterDep);
     return availableEmployees.filter(emp => {
-      const matchDep = filterDep === 'all' || emp.departmentId === filterDep;
+      const p = empPayrollMap.get(emp.id);
+      const effDepId = p?.effectiveDepartmentId || emp.departmentId;
+      const matchDep = !allowedDeps || allowedDeps.has(effDepId);
       const q = searchQuery.toLowerCase().trim();
       const matchSearch = !q || 
         emp.fullName.toLowerCase().includes(q) || 
@@ -343,7 +347,7 @@ export const PrintSlipModal: React.FC<PrintSlipModalProps> = ({
         (emp.idCardNumber && emp.idCardNumber.includes(q));
       return matchDep && matchSearch;
     });
-  }, [availableEmployees, filterDep, searchQuery]);
+  }, [availableEmployees, filterDep, searchQuery, settings?.departments, empPayrollMap]);
 
   // Các thao tác chọn
   const toggleSelect = (id: string) => {
@@ -586,8 +590,10 @@ export const PrintSlipModal: React.FC<PrintSlipModalProps> = ({
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                     >
                       <option value="all">Tất cả phòng ban ({(settings?.departments || []).length})</option>
-                      {(settings?.departments || []).map(d => (
-                        <option key={d.id} value={d.id}>{d.name}</option>
+                      {buildDepartmentHierarchy(settings?.departments || []).map(item => (
+                        <option key={item.department.id} value={item.department.id}>
+                          {getDepartmentOptionLabel(item)}
+                        </option>
                       ))}
                     </select>
                   </div>

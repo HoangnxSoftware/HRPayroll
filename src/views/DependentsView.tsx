@@ -32,6 +32,11 @@ import {
   ShieldAlert
 } from 'lucide-react';
 import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
+import {
   Dependent,
   DependentDeductionPeriod,
   DependentDeductionStatus,
@@ -979,10 +984,15 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     });
   }, [dependents, empMap, depMap, processYear, settings]);
 
+  const processDeptIdSet = useMemo(
+    () => (processDeptFilter === 'all' ? null : getDepartmentDescendantIdSet(settings?.departments || [], processDeptFilter)),
+    [settings?.departments, processDeptFilter]
+  );
+
   const filteredProcessDependents = useMemo(() => {
     const q = processSearchTerm.trim().toLowerCase();
     return dependentAnnualProcess.filter(row => {
-      const matchDept = processDeptFilter === 'all' || row.employee?.departmentId === processDeptFilter;
+      const matchDept = !processDeptIdSet || (row.employee ? processDeptIdSet.has(row.employee.departmentId) : false);
       const matchSearch =
         !q ||
         row.dependent.fullName.toLowerCase().includes(q) ||
@@ -992,13 +1002,13 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
         (row.employee?.idCardNumber || '').toLowerCase().includes(q);
       return matchDept && matchSearch;
     });
-  }, [dependentAnnualProcess, processDeptFilter, processSearchTerm]);
+  }, [dependentAnnualProcess, processDeptIdSet, processSearchTerm]);
 
   const employeeAnnualProcess = useMemo(() => {
     const q = processSearchTerm.trim().toLowerCase();
     return employees
       .filter(emp => {
-        const matchDept = processDeptFilter === 'all' || emp.departmentId === processDeptFilter;
+        const matchDept = !processDeptIdSet || processDeptIdSet.has(emp.departmentId);
         const empDeps = dependentAnnualProcess.filter(d => d.dependent.employeeId === emp.id);
         if (onlyEmployeesWithDeps && empDeps.length === 0) return false;
 
@@ -1052,7 +1062,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
           totalDepMonths
         };
       });
-  }, [employees, dependentAnnualProcess, processDeptFilter, processSearchTerm, onlyEmployeesWithDeps, depMap]);
+  }, [employees, dependentAnnualProcess, processDeptIdSet, processSearchTerm, onlyEmployeesWithDeps, depMap]);
 
   // KPI cho Tab 2
   const processKpis = useMemo(() => {
@@ -1916,8 +1926,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                   className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   <option value="all">Tất cả phòng ban</option>
-                  {(settings?.departments || []).map(d => (
-                    <option key={d.id} value={d.id}>{d.name}</option>
+                  {buildDepartmentHierarchy(settings?.departments || []).map(item => (
+                    <option key={item.department.id} value={item.department.id}>
+                      {getDepartmentOptionLabel(item)}
+                    </option>
                   ))}
                 </select>
               </div>

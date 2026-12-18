@@ -32,6 +32,11 @@ import {
   recalculateTimekeepingSummary,
   getEffectiveWorkRecordForMonth
 } from '../utils/payrollCalculator';
+import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 
 interface BatchDailyTimekeepingModalProps {
   isOpen: boolean;
@@ -214,10 +219,11 @@ export const BatchDailyTimekeepingModal: React.FC<BatchDailyTimekeepingModalProp
   // Danh sách nhân viên sau bộ lọc trong modal
   const filteredEmployees = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const deptFilterSet = deptFilter === 'all' ? null : getDepartmentDescendantIdSet(settings.departments, deptFilter);
     return activeEmployees.filter(emp => {
       const eff = getEffectiveWorkRecordForMonth(emp, year, month);
       const effDeptId = eff.departmentId || emp.departmentId;
-      if (deptFilter !== 'all' && effDeptId !== deptFilter) return false;
+      if (deptFilterSet && !deptFilterSet.has(effDeptId)) return false;
       if (q) {
         const hit =
           emp.fullName.toLowerCase().includes(q) ||
@@ -236,7 +242,7 @@ export const BatchDailyTimekeepingModal: React.FC<BatchDailyTimekeepingModalProp
       }
       return true;
     });
-  }, [activeEmployees, deptFilter, searchQuery, statusFilter, empTimekeepingMap, selectedDay, year, month]);
+  }, [activeEmployees, deptFilter, settings.departments, searchQuery, statusFilter, empTimekeepingMap, selectedDay, year, month]);
 
   const allFilteredSelected =
     filteredEmployees.length > 0 && filteredEmployees.every(e => selectedEmpIds.has(e.id));
@@ -880,9 +886,9 @@ export const BatchDailyTimekeepingModal: React.FC<BatchDailyTimekeepingModalProp
                 className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
               >
                 <option value="all">Tất cả phòng ban</option>
-                {settings.departments.map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
+                {buildDepartmentHierarchy(settings.departments).map(item => (
+                  <option key={item.department.id} value={item.department.id}>
+                    {getDepartmentOptionLabel(item)}
                   </option>
                 ))}
               </select>

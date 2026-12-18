@@ -69,6 +69,12 @@ import {
   findPeriodOverlaps,
   findCandidatePeriodOverlaps
 } from '../utils/payrollCalculator';
+import {
+  buildDepartmentHierarchy,
+  normalizeDepartmentLevels,
+  getInvalidParentIdsForDepartment,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { EditTaxBracketsModal, TaxBracketPeriodEditPayload } from '../components/EditTaxBracketsModal';
 import { EditTaxExemptionModal, TaxExemptionPeriodEditPayload } from '../components/EditTaxExemptionModal';
@@ -216,7 +222,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
 
   // Modals / new items
-  const [newDep, setNewDep] = useState({ code: '', name: '', managerName: '', description: '' });
+  const [newDep, setNewDep] = useState({ code: '', name: '', parentId: '', managerName: '', description: '' });
+  const newDepNameInputRef = useRef<HTMLInputElement | null>(null);
   const [newPos, setNewPos] = useState({ code: '', name: '', responsibilityAllowance: 0 });
   const [newHol, setNewHol] = useState({ date: '2026-09-02', name: '', isPaid: true });
   const [isTaxBracketsModalOpen, setIsTaxBracketsModalOpen] = useState(false);
@@ -491,22 +498,48 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
     setShowLegalMismatchSaveModal(false);
   };
 
+  const depHierarchy = useMemo(
+    () => buildDepartmentHierarchy(formData.departments || []),
+    [formData.departments]
+  );
+
+  const selectedNewDepLevel = useMemo(() => {
+    if (!newDep.parentId) return 1;
+    const parentNode = depHierarchy.find(item => item.department.id === newDep.parentId);
+    return parentNode ? parentNode.level + 1 : 1;
+  }, [newDep.parentId, depHierarchy]);
+
   const handleAddDepartment = () => {
-    if (!newDep.code || !newDep.name) {
-      alert('Vui lòng nhập Mã và Tên phòng ban');
+    if (!newDep.code.trim() || !newDep.name.trim()) {
+      alert('Vui lòng nhập Mã và Tên phòng ban / đơn vị');
       return;
     }
     const item: Department = {
       id: `dep-${Date.now()}`,
       code: newDep.code.toUpperCase().trim(),
       name: newDep.name.trim(),
+      parentId: newDep.parentId ? newDep.parentId : undefined,
       managerName: newDep.managerName.trim(),
       description: newDep.description.trim()
     };
-    const updated = { ...formData, departments: [...formData.departments, item] };
+    const nextDeps = normalizeDepartmentLevels([...formData.departments, item]);
+    const updated = { ...formData, departments: nextDeps };
     setFormData(updated);
     onUpdateSettings(updated);
-    setNewDep({ code: '', name: '', managerName: '', description: '' });
+    setNewDep(prev => ({ ...prev, code: '', name: '', managerName: '', description: '' }));
+  };
+
+  const handleQuickAddChildDepartment = (parentDep: Department) => {
+    setNewDep({
+      code: '',
+      name: '',
+      parentId: parentDep.id,
+      managerName: '',
+      description: ''
+    });
+    setTimeout(() => {
+      newDepNameInputRef.current?.focus();
+    }, 30);
   };
 
   const [deleteConfirmModal, setDeleteConfirmModal] = useState<{
@@ -524,12 +557,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   const handleDeleteDepartment = (id: string) => {
     const dep = formData.departments.find(d => d.id === id);
     const depName = dep ? dep.name : 'phòng ban này';
+    const directChildrenCount = formData.departments.filter(d => d.parentId === id).length;
     setDeleteConfirmModal({
       isOpen: true,
       title: 'Xác Nhận Xóa Phòng Ban',
-      message: `Bạn có chắc chắn muốn xóa phòng ban "${depName}"?`,
+      message:
+        directChildrenCount > 0
+          ? `Đơn vị "${depName}" đang có ${directChildrenCount} bộ phận/tổ trực thuộc. Khi xóa, các đơn vị cấp dưới sẽ được chuyển lên cấp trên gần nhất. Bạn có chắc chắn muốn xóa?`
+          : `Bạn có chắc chắn muốn xóa phòng ban "${depName}"?`,
       onConfirm: () => {
-        const updated = { ...formData, departments: formData.departments.filter(d => d.id !== id) };
+        const nextDeps = normalizeDepartmentLevels(
+          formData.departments
+            .filter(d => d.id !== id)
+            .map(d => (d.parentId === id ? { ...d, parentId: dep?.parentId || undefined } : d))
+        );
+        const updated = { ...formData, departments: nextDeps };
         setFormData(updated);
         onUpdateSettings(updated);
         setDeleteConfirmModal(prev => ({ ...prev, isOpen: false }));
@@ -1542,7 +1584,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   // Department edit handlers
   const handleStartEditDepartment = (dep: Department) => {
     setEditingDepId(dep.id);
-    setEditDepData({ ...dep });
+    setEditDepData({ ...dep, parentId: dep.parentId || '' });
   };
 
   const handleSaveEditDepartment = () => {
@@ -1551,17 +1593,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
       alert('Vui lòng nhập Mã và Tên phòng ban');
       return;
     }
+    const invalidParentIds = getInvalidParentIdsForDepartment(formData.departments, editDepData.id);
+    const requestedParentId = editDepData.parentId ? String(editDepData.parentId).trim() : '';
+    const safeParentId =
+      requestedParentId && !invalidParentIds.has(requestedParentId) ? requestedParentId : undefined;
+
     const updatedDep: Department = {
       ...editDepData,
       code: editDepData.code.toUpperCase().trim(),
       name: editDepData.name.trim(),
+      parentId: safeParentId,
       managerName: editDepData.managerName?.trim() || '',
       description: editDepData.description?.trim() || ''
     };
-    setFormData(prev => ({
-      ...prev,
-      departments: prev.departments.map(d => d.id === updatedDep.id ? updatedDep : d)
-    }));
+    const nextDeps = normalizeDepartmentLevels(
+      formData.departments.map(d => (d.id === updatedDep.id ? updatedDep : d))
+    );
+    const updated = { ...formData, departments: nextDeps };
+    setFormData(updated);
+    onUpdateSettings(updated);
     setEditingDepId(null);
     setEditDepData(null);
   };
@@ -3611,166 +3661,308 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
         </div>
       )}
 
-      {/* Tab 3: Departments */}
+      {/* Tab 3: Departments (Phân Cấp Cấp 1 -> Cấp 2 -> Cấp 3...) */}
       {activeTab === 'departments' && (
         <div className="bg-white p-6 rounded-b-2xl border border-t-0 border-slate-200 shadow-xs space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Cơ Cấu Danh Mục Phòng Ban Phân Cấp (Khối · Bộ Phận · Tổ / Nhóm)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hỗ trợ nhiều cấp tổ chức (VD: Cấp 1 Khối sản xuất → Cấp 2 Bộ phận máy, Sửa chữa, Vận hành → Cấp 3 Tổ 1, Tổ 2, Tổ 3...). Khi lọc theo cấp trên, hệ thống tự động bao gồm toàn bộ các cấp trực thuộc bên dưới.
+              </p>
+            </div>
+            <div className="text-xs text-slate-500 shrink-0 tabular-nums">
+              Tổng: <strong className="text-slate-900">{formData.departments.length}</strong> đơn vị
+            </div>
+          </div>
+
           {canEditSettings && (
             <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-3">
-              <span className="font-bold text-slate-900 block">Thêm Mới Phòng Ban</span>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-bold text-slate-900">
+                  Thêm Mới Phòng Ban / Bộ Phận / Tổ
+                </span>
+                <span className="font-semibold text-emerald-700 tabular-nums">
+                  Sẽ tạo ở: Cấp {selectedNewDepLevel}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                <select
+                  value={newDep.parentId}
+                  onChange={e => setNewDep({ ...newDep, parentId: e.target.value })}
+                  className="lg:col-span-2 px-3 py-2 bg-white border border-slate-300 rounded-lg font-medium text-slate-800"
+                  title="Chọn đơn vị cấp trên (để trống nếu là Cấp 1)"
+                >
+                  <option value="">— Không có cấp trên (Cấp 1 - Khối / Phòng gốc) —</option>
+                  {depHierarchy.map(item => (
+                    <option key={item.department.id} value={item.department.id}>
+                      {getDepartmentOptionLabel(item)}
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="text"
-                  placeholder="Mã phòng (vd: PKT)"
+                  placeholder="Mã đơn vị (vd: KSX, BPM, TO1)"
                   value={newDep.code}
                   onChange={e => setNewDep({ ...newDep, code: e.target.value })}
-                  className="px-3 py-2 border border-slate-300 rounded-lg uppercase font-bold"
+                  className="px-3 py-2 bg-white border border-slate-300 rounded-lg uppercase font-bold"
                 />
                 <input
+                  ref={newDepNameInputRef}
                   type="text"
-                  placeholder="Tên phòng ban"
+                  placeholder="Tên khối / bộ phận / tổ *"
                   value={newDep.name}
                   onChange={e => setNewDep({ ...newDep, name: e.target.value })}
-                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                  className="px-3 py-2 bg-white border border-slate-300 rounded-lg"
                 />
                 <input
                   type="text"
-                  placeholder="Trưởng phòng"
+                  placeholder="Trưởng đơn vị / Tổ trưởng"
                   value={newDep.managerName}
                   onChange={e => setNewDep({ ...newDep, managerName: e.target.value })}
-                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                  className="px-3 py-2 bg-white border border-slate-300 rounded-lg"
                 />
                 <button
                   type="button"
                   onClick={handleAddDepartment}
-                  className="flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg shadow-xs cursor-pointer transition-colors"
+                  className="flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg shadow-xs cursor-pointer transition-colors whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Thêm Phòng Ban</span>
+                  <span>Thêm Đơn Vị</span>
                 </button>
               </div>
+              <input
+                type="text"
+                placeholder="Mô tả chức năng / nhiệm vụ (không bắt buộc)"
+                value={newDep.description}
+                onChange={e => setNewDep({ ...newDep, description: e.target.value })}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs"
+              />
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-600 font-semibold uppercase border-b border-slate-200">
+              <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">Mã Phòng</th>
-                  <th className="px-4 py-3">Tên Phòng Ban</th>
-                  <th className="px-4 py-3">Trưởng Phòng</th>
+                  <th className="px-4 py-3 w-20">Cấp</th>
+                  <th className="px-4 py-3 w-32">Mã Đơn Vị</th>
+                  <th className="px-4 py-3 min-w-[260px]">Tên Phòng Ban / Bộ Phận / Tổ</th>
+                  <th className="px-4 py-3">Đơn Vị Cấp Trên</th>
+                  <th className="px-4 py-3">Trưởng Đơn Vị</th>
                   <th className="px-4 py-3">Mô Tả Chức Năng</th>
-                  <th className="px-4 py-3 text-right">Thao Tác</th>
+                  <th className="px-4 py-3 text-right min-w-[210px]">Thao Tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {formData.departments.map(d => {
-                  const isEditing = editingDepId === d.id && editDepData;
-                  return (
-                    <tr key={d.id} className={isEditing ? "bg-amber-50/60" : "hover:bg-slate-50 transition-colors"}>
-                      <td className="px-4 py-3">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={editDepData.code}
-                            onChange={e => setEditDepData({ ...editDepData, code: e.target.value })}
-                            className="w-full px-2.5 py-1.5 border border-amber-300 rounded font-mono font-bold uppercase text-slate-900 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                            placeholder="Mã PB"
-                          />
-                        ) : (
-                          <span className="font-mono font-bold text-slate-900">{d.code}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={editDepData.name}
-                            onChange={e => setEditDepData({ ...editDepData, name: e.target.value })}
-                            className="w-full px-2.5 py-1.5 border border-amber-300 rounded font-semibold text-slate-900 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                            placeholder="Tên phòng ban"
-                          />
-                        ) : (
-                          <span className="font-semibold text-slate-800">{d.name}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={editDepData.managerName || ''}
-                            onChange={e => setEditDepData({ ...editDepData, managerName: e.target.value })}
-                            className="w-full px-2.5 py-1.5 border border-amber-300 rounded text-slate-700 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                            placeholder="Trưởng phòng"
-                          />
-                        ) : (
-                          <span className="text-slate-600">{d.managerName || '-'}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={editDepData.description || ''}
-                            onChange={e => setEditDepData({ ...editDepData, description: e.target.value })}
-                            className="w-full px-2.5 py-1.5 border border-amber-300 rounded text-slate-700 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                            placeholder="Mô tả chức năng"
-                          />
-                        ) : (
-                          <span className="text-slate-500">{d.description || '-'}</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {canEditSettings && (
-                          <div className="flex items-center justify-end gap-1">
-                            {isEditing ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={handleSaveEditDepartment}
-                                  className="flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold text-[11px] shadow-xs cursor-pointer transition-colors"
-                                  title="Lưu thay đổi"
+                {depHierarchy.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-10 text-center text-slate-400">
+                      Chưa có phòng ban nào trong danh mục. Hãy thêm đơn vị Cấp 1 đầu tiên ở phía trên.
+                    </td>
+                  </tr>
+                ) : (
+                  depHierarchy.map(item => {
+                    const d = item.department;
+                    const isEditing = editingDepId === d.id && editDepData;
+                    const invalidParentSet = isEditing
+                      ? getInvalidParentIdsForDepartment(formData.departments, d.id)
+                      : new Set<string>();
+
+                    return (
+                      <tr
+                        key={d.id}
+                        className={
+                          isEditing
+                            ? 'bg-amber-50/60'
+                            : item.level === 1
+                              ? 'bg-slate-50/50 hover:bg-slate-100/60 transition-colors'
+                              : 'hover:bg-slate-50 transition-colors'
+                        }
+                      >
+                        <td className="px-4 py-3 whitespace-nowrap tabular-nums">
+                          <span
+                            className={`font-mono font-bold text-[11px] ${
+                              item.level === 1
+                                ? 'text-emerald-700'
+                                : item.level === 2
+                                  ? 'text-blue-700'
+                                  : 'text-slate-600'
+                            }`}
+                          >
+                            Cấp {item.level}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={editDepData.code}
+                              onChange={e => setEditDepData({ ...editDepData, code: e.target.value })}
+                              className="w-full px-2.5 py-1.5 border border-amber-300 rounded font-mono font-bold uppercase text-slate-900 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                              placeholder="Mã PB"
+                            />
+                          ) : (
+                            <span className="font-mono font-bold text-slate-900">{d.code}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={editDepData.name}
+                              onChange={e => setEditDepData({ ...editDepData, name: e.target.value })}
+                              className="w-full px-2.5 py-1.5 border border-amber-300 rounded font-semibold text-slate-900 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                              placeholder="Tên phòng ban / bộ phận / tổ"
+                            />
+                          ) : (
+                            <div
+                              style={{ paddingLeft: `${(item.level - 1) * 20}px` }}
+                              className="flex flex-col"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                {item.level > 1 && (
+                                  <span className="text-slate-400 font-mono select-none" aria-hidden="true">
+                                    └─
+                                  </span>
+                                )}
+                                <span
+                                  className={
+                                    item.level === 1
+                                      ? 'font-bold text-slate-900'
+                                      : item.level === 2
+                                        ? 'font-semibold text-slate-800'
+                                        : 'font-medium text-slate-700'
+                                  }
                                 >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>Lưu</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={handleCancelEditDepartment}
-                                  className="flex items-center gap-1 px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded font-semibold text-[11px] cursor-pointer transition-colors"
-                                  title="Hủy chỉnh sửa"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                  <span>Hủy</span>
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartEditDepartment(d)}
-                                  className="flex items-center gap-1 px-2 py-1 text-blue-600 hover:bg-blue-50 rounded font-semibold text-[11px] transition-colors cursor-pointer"
-                                  title="Chỉnh sửa phòng ban"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                  <span>Sửa</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteDepartment(d.id)}
-                                  className="flex items-center gap-1 px-2 py-1 text-red-500 hover:bg-red-50 rounded font-semibold text-[11px] transition-colors cursor-pointer"
-                                  title="Xóa phòng ban"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Xóa</span>
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                                  {d.name}
+                                </span>
+                                {item.childrenCount > 0 && (
+                                  <span className="text-[11px] text-slate-400 tabular-nums">
+                                    ({item.childrenCount} đơn vị con)
+                                  </span>
+                                )}
+                              </div>
+                              {item.level > 1 && (
+                                <span className="text-[11px] text-slate-400 pl-5">
+                                  {item.pathNames.slice(0, -1).join(' › ')}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {isEditing ? (
+                            <select
+                              value={editDepData.parentId || ''}
+                              onChange={e => setEditDepData({ ...editDepData, parentId: e.target.value })}
+                              className="w-full px-2.5 py-1.5 border border-amber-300 rounded bg-white text-slate-800 text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                            >
+                              <option value="">— Cấp 1 (Không có cấp trên) —</option>
+                              {depHierarchy
+                                .filter(cand => !invalidParentSet.has(cand.department.id))
+                                .map(cand => (
+                                  <option key={cand.department.id} value={cand.department.id}>
+                                    {getDepartmentOptionLabel(cand)}
+                                  </option>
+                                ))}
+                            </select>
+                          ) : (
+                            <span className="text-slate-600">
+                              {item.parentName || '—'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={editDepData.managerName || ''}
+                              onChange={e => setEditDepData({ ...editDepData, managerName: e.target.value })}
+                              className="w-full px-2.5 py-1.5 border border-amber-300 rounded text-slate-700 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                              placeholder="Trưởng đơn vị"
+                            />
+                          ) : (
+                            <span className="text-slate-600">{d.managerName || '-'}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={editDepData.description || ''}
+                              onChange={e => setEditDepData({ ...editDepData, description: e.target.value })}
+                              className="w-full px-2.5 py-1.5 border border-amber-300 rounded text-slate-700 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none"
+                              placeholder="Mô tả chức năng"
+                            />
+                          ) : (
+                            <span className="text-slate-500">{d.description || '-'}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {canEditSettings && (
+                            <div className="flex items-center justify-end gap-1">
+                              {isEditing ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={handleSaveEditDepartment}
+                                    className="flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-semibold text-[11px] shadow-xs cursor-pointer transition-colors"
+                                    title="Lưu thay đổi"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Lưu</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleCancelEditDepartment}
+                                    className="flex items-center gap-1 px-2.5 py-1 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded font-semibold text-[11px] cursor-pointer transition-colors"
+                                    title="Hủy chỉnh sửa"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>Hủy</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleQuickAddChildDepartment(d)}
+                                    className="flex items-center gap-1 px-2 py-1 text-emerald-700 hover:bg-emerald-50 rounded font-semibold text-[11px] transition-colors cursor-pointer"
+                                    title={`Thêm đơn vị cấp ${item.level + 1} trực thuộc "${d.name}"`}
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>Thêm con</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditDepartment(d)}
+                                    className="flex items-center gap-1 px-2 py-1 text-blue-600 hover:bg-blue-50 rounded font-semibold text-[11px] transition-colors cursor-pointer"
+                                    title="Chỉnh sửa phòng ban"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>Sửa</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteDepartment(d.id)}
+                                    className="flex items-center gap-1 px-2 py-1 text-red-500 hover:bg-red-50 rounded font-semibold text-[11px] transition-colors cursor-pointer"
+                                    title="Xóa phòng ban"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Xóa</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>

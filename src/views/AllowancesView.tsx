@@ -33,6 +33,11 @@ import {
   WorkStatus
 } from '../types';
 import { formatVND } from '../utils/payrollCalculator';
+import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 import { downloadAllowanceTemplate, readAllowanceExcel } from '../utils/excelHelper';
 import { DEFAULT_ALLOWANCE_CATALOG } from '../data/initialData';
 import * as XLSX from 'xlsx';
@@ -567,6 +572,11 @@ export const AllowancesView: React.FC<AllowancesViewProps> = ({
     return expandMonthRange(bulkFromMonth, bulkToMonth);
   }, [bulkMonthMode, bulkSingleMonth, bulkFromMonth, bulkToMonth, defaultMonth]);
 
+  const targetDeptIdSet = useMemo(
+    () => (targetDeptFilter === 'all' ? null : getDepartmentDescendantIdSet(settings?.departments || [], targetDeptFilter)),
+    [settings?.departments, targetDeptFilter]
+  );
+
   const filteredTargetEmployees = useMemo(() => {
     const q = targetSearch.trim().toLowerCase();
     return employees.filter(emp => {
@@ -575,7 +585,7 @@ export const AllowancesView: React.FC<AllowancesViewProps> = ({
       } else if (targetStatusFilter !== 'all') {
         if (emp.workStatus !== targetStatusFilter) return false;
       }
-      if (targetDeptFilter !== 'all' && emp.departmentId !== targetDeptFilter) return false;
+      if (targetDeptIdSet && !targetDeptIdSet.has(emp.departmentId)) return false;
       if (targetPosFilter !== 'all' && emp.positionId !== targetPosFilter) return false;
       if (q) {
         const deptName = (depMap.get(emp.departmentId) || '').toLowerCase();
@@ -590,7 +600,7 @@ export const AllowancesView: React.FC<AllowancesViewProps> = ({
       }
       return true;
     });
-  }, [employees, targetStatusFilter, targetDeptFilter, targetPosFilter, targetSearch, depMap, posMap]);
+  }, [employees, targetStatusFilter, targetDeptIdSet, targetPosFilter, targetSearch, depMap, posMap]);
 
   const selectedTargetSet = useMemo(() => new Set(selectedEmpIds), [selectedEmpIds]);
 
@@ -1733,9 +1743,9 @@ export const AllowancesView: React.FC<AllowancesViewProps> = ({
                     className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-semibold text-slate-700 focus:outline-none cursor-pointer"
                   >
                     <option value="all">Tất cả Phòng Ban</option>
-                    {(settings?.departments || []).map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
+                    {buildDepartmentHierarchy(settings?.departments || []).map(item => (
+                      <option key={item.department.id} value={item.department.id}>
+                        {getDepartmentOptionLabel(item)}
                       </option>
                     ))}
                   </select>

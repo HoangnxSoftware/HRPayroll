@@ -34,6 +34,11 @@ import {
   ChevronDown,
   MoveVertical
 } from 'lucide-react';
+import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 import { InsuranceRecord, Employee, SystemSettings, InsuranceSalaryHistory, InsuranceRatePeriod } from '../types';
 import {
   formatVND,
@@ -382,10 +387,15 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
     });
   }, [employees, insurances, settings, selectedYear, depMap, posMap]);
 
+  const filterDeptIdSet = useMemo(
+    () => (filterDepartment === 'all' ? null : getDepartmentDescendantIdSet(settings.departments, filterDepartment)),
+    [settings.departments, filterDepartment]
+  );
+
   // Bộ lọc và sắp xếp danh sách nhân viên tháng
   const filteredEmployees = useMemo(() => {
     const base = employees.filter(emp => {
-      const matchDep = filterDepartment === 'all' || emp.departmentId === filterDepartment;
+      const matchDep = !filterDeptIdSet || filterDeptIdSet.has(emp.departmentId);
       const q = searchTerm.toLowerCase().trim();
       const matchSearch = !q || 
         emp.fullName.toLowerCase().includes(q) ||
@@ -415,12 +425,12 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
       }
       return sortDirection === 'asc' ? cmp : -cmp;
     });
-  }, [employees, filterDepartment, searchTerm, sortField, sortDirection, depMap, posMap]);
+  }, [employees, filterDeptIdSet, searchTerm, sortField, sortDirection, depMap, posMap]);
 
   // Bộ lọc báo cáo cả năm
   const filteredAnnualData = useMemo(() => {
     return annualInsuranceData.filter(d => {
-      const matchDep = filterDepartment === 'all' || d.employee.departmentId === filterDepartment;
+      const matchDep = !filterDeptIdSet || filterDeptIdSet.has(d.employee.departmentId);
       const q = searchTerm.toLowerCase().trim();
       const matchSearch = !q || 
         d.employee.fullName.toLowerCase().includes(q) ||
@@ -428,7 +438,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
         (d.employee.idCardNumber && d.employee.idCardNumber.toLowerCase().includes(q));
       return matchDep && matchSearch;
     });
-  }, [annualInsuranceData, filterDepartment, searchTerm]);
+  }, [annualInsuranceData, filterDeptIdSet, searchTerm]);
 
   // Các giai đoạn áp dụng tỷ lệ đóng có hiệu lực trong năm được chọn
   const applicablePeriodsForYear = useMemo(() => {
@@ -1017,8 +1027,10 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                   className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium cursor-pointer"
                 >
                   <option value="all">Tất cả phòng ban ({employees.length})</option>
-                  {settings.departments.map(d => (
-                    <option key={d.id} value={d.id}>{d.name}</option>
+                  {buildDepartmentHierarchy(settings.departments).map(item => (
+                    <option key={item.department.id} value={item.department.id}>
+                      {getDepartmentOptionLabel(item)}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -1622,8 +1634,10 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                   className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   <option value="all">Tất cả phòng ban</option>
-                  {settings.departments.map(d => (
-                    <option key={d.id} value={d.id}>{d.name}</option>
+                  {buildDepartmentHierarchy(settings.departments).map(item => (
+                    <option key={item.department.id} value={item.department.id}>
+                      {getDepartmentOptionLabel(item)}
+                    </option>
                   ))}
                 </select>
               </div>

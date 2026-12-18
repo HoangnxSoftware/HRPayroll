@@ -32,6 +32,11 @@ import { formatVND, getAvailableYears } from '../utils/payrollCalculator';
 import * as XLSX from 'xlsx';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintMealModal } from '../components/PrintMealModal';
+import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 
 type MealSortField = 'default_employee_order' | 'employeeCode' | 'fullName' | 'department' | 'mealPlan';
 
@@ -213,12 +218,15 @@ export const MealView: React.FC<MealViewProps> = ({
   // Áp dụng đăng ký hàng loạt theo tháng
   const handleApplyBatchRegistration = (e: React.FormEvent) => {
     e.preventDefault();
+    const batchDeptSet = batchForm.targetType === 'department'
+      ? getDepartmentDescendantIdSet(settings.departments, batchForm.departmentId)
+      : null;
     const targetEmployees = employees.filter(e => {
       if (batchForm.targetType === 'selected') {
         return selectedEmployeeIds.includes(e.id);
       }
       if (batchForm.targetType === 'all') return true;
-      return e.departmentId === batchForm.departmentId;
+      return batchDeptSet ? batchDeptSet.has(e.departmentId) : e.departmentId === batchForm.departmentId;
     });
 
     if (targetEmployees.length === 0) {
@@ -328,10 +336,15 @@ export const MealView: React.FC<MealViewProps> = ({
     return { canteen, cash, cashFixed, cashAttendance, none };
   }, [employees, mealRegistrations, selectedMonth]);
 
+  const selectedDeptIdSet = useMemo(
+    () => (selectedDepartment === 'all' ? null : getDepartmentDescendantIdSet(settings.departments, selectedDepartment)),
+    [settings.departments, selectedDepartment]
+  );
+
   // Lọc danh sách nhân viên theo phòng ban, hình thức đăng ký & tìm kiếm
   const baseFilteredEmployees = useMemo(() => {
     return employees.filter(emp => {
-      if (selectedDepartment !== 'all' && emp.departmentId !== selectedDepartment) {
+      if (selectedDeptIdSet && !selectedDeptIdSet.has(emp.departmentId)) {
         return false;
       }
 
@@ -359,7 +372,7 @@ export const MealView: React.FC<MealViewProps> = ({
       }
       return true;
     });
-  }, [employees, selectedDepartment, filterMealPlan, searchTerm, depMap, posMap, mealRegistrations, selectedMonth]);
+  }, [employees, selectedDeptIdSet, filterMealPlan, searchTerm, depMap, posMap, mealRegistrations, selectedMonth]);
 
   const sortedFilteredEmployees = useMemo(() => {
     return [...baseFilteredEmployees].sort((a, b) => {
@@ -734,9 +747,9 @@ export const MealView: React.FC<MealViewProps> = ({
                 className="bg-transparent font-bold text-slate-800 focus:outline-none cursor-pointer pr-1"
               >
                 <option value="all">Tất cả phòng ban ({employees.length} người)</option>
-                {settings.departments.map(d => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
+                {buildDepartmentHierarchy(settings.departments).map(item => (
+                  <option key={item.department.id} value={item.department.id}>
+                    {getDepartmentOptionLabel(item)}
                   </option>
                 ))}
               </select>
@@ -1320,9 +1333,9 @@ export const MealView: React.FC<MealViewProps> = ({
                     onChange={e => setBatchForm({ ...batchForm, departmentId: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl font-semibold mt-1"
                   >
-                    {settings.departments.map(d => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
+                    {buildDepartmentHierarchy(settings.departments).map(item => (
+                      <option key={item.department.id} value={item.department.id}>
+                        {getDepartmentOptionLabel(item)}
                       </option>
                     ))}
                   </select>

@@ -50,6 +50,11 @@ import {
   isEmployeeActiveInMonth
 } from '../utils/payrollCalculator';
 import { exportTaxReportToExcel, exportAnnualTaxReportToExcel } from '../utils/excelHelper';
+import {
+  buildDepartmentHierarchy,
+  getDepartmentDescendantIdSet,
+  getDepartmentOptionLabel
+} from '../utils/departmentHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintTaxReportModal } from '../components/PrintTaxReportModal';
 import { PrintAnnualTaxModal } from '../components/PrintAnnualTaxModal';
@@ -157,6 +162,11 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
   // Month key for current system month
   const currentMonthKey = `${settings.currentYear}-${String(settings.currentMonth).padStart(2, '0')}`;
 
+  const selectedDeptIdSet = useMemo(
+    () => (selectedDepartment === 'all' ? null : getDepartmentDescendantIdSet(settings.departments, selectedDepartment)),
+    [settings.departments, selectedDepartment]
+  );
+
   // Filtered payrolls for monthly summary
   const baseFilteredPayrolls = useMemo(() => {
     return payrolls.filter(p => {
@@ -164,7 +174,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
       if (!emp) return false;
 
       // Department filter
-      if (selectedDepartment !== 'all' && (p.effectiveDepartmentId || emp.departmentId) !== selectedDepartment) {
+      if (selectedDeptIdSet && !selectedDeptIdSet.has(p.effectiveDepartmentId || emp.departmentId)) {
         return false;
       }
 
@@ -184,7 +194,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
 
       return true;
     });
-  }, [payrolls, empMap, selectedDepartment, taxFilter, searchTerm]);
+  }, [payrolls, empMap, selectedDeptIdSet, taxFilter, searchTerm]);
 
   const sortedFilteredPayrolls = useMemo(() => {
     return [...baseFilteredPayrolls].sort((a, b) => {
@@ -234,7 +244,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
     }).filter(p => {
       const emp = empMap.get(p.employeeId);
       if (!emp) return false;
-      if (selectedDepartment !== 'all' && (p.effectiveDepartmentId || emp.departmentId) !== selectedDepartment) return false;
+      if (selectedDeptIdSet && !selectedDeptIdSet.has(p.effectiveDepartmentId || emp.departmentId)) return false;
       if (taxFilter === 'tax_only' && p.personalIncomeTax <= 0) return false;
       if (taxFilter === 'no_tax' && p.personalIncomeTax > 0) return false;
       if (searchTerm) {
@@ -247,7 +257,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
       }
       return true;
     });
-  }, [breakdownSelectedMonth, breakdownSelectedYear, settings, filteredPayrolls, employees, timekeepings, insurances, mealRegistrations, specialAllowances, dependents, empMap, selectedDepartment, taxFilter, searchTerm]);
+  }, [breakdownSelectedMonth, breakdownSelectedYear, settings, filteredPayrolls, employees, timekeepings, insurances, mealRegistrations, specialAllowances, dependents, empMap, selectedDeptIdSet, taxFilter, searchTerm]);
 
   const sortedBreakdownPayrolls = useMemo(() => {
     return [...baseBreakdownPayrolls].sort((a, b) => {
@@ -316,10 +326,10 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
   // Filtered annual records
   const baseFilteredAnnualRecords = useMemo(() => {
     return annualTaxRecords.filter(r => {
-      // Department filter (check if employee is in department)
-      if (selectedDepartment !== 'all') {
+      // Department filter (check if employee is in department or sub-department)
+      if (selectedDeptIdSet) {
         const primaryEmp = employees.find(e => (e.idCardNumber || e.taxId) === r.idCardNumber);
-        if (primaryEmp && primaryEmp.departmentId !== selectedDepartment) {
+        if (primaryEmp && !selectedDeptIdSet.has(primaryEmp.departmentId)) {
           return false;
         }
       }
@@ -340,7 +350,7 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
 
       return true;
     });
-  }, [annualTaxRecords, selectedDepartment, annualDifferenceFilter, searchTerm, employees]);
+  }, [annualTaxRecords, selectedDeptIdSet, annualDifferenceFilter, searchTerm, employees]);
 
   const sortedFilteredAnnualRecords = useMemo(() => {
     return [...baseFilteredAnnualRecords].sort((a, b) => {
@@ -756,8 +766,10 @@ export const TaxReportView: React.FC<TaxReportViewProps> = ({
             className="px-3 py-2 border border-slate-300 rounded-xl bg-white font-medium text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
           >
             <option value="all">Tất cả phòng ban</option>
-            {settings.departments.map(d => (
-              <option key={d.id} value={d.id}>{d.name}</option>
+            {buildDepartmentHierarchy(settings.departments).map(item => (
+              <option key={item.department.id} value={item.department.id}>
+                {getDepartmentOptionLabel(item)}
+              </option>
             ))}
           </select>
 

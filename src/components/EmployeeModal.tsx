@@ -3,6 +3,7 @@ import { X, UserPlus, Save, Sparkles, Building, Briefcase, CreditCard, DollarSig
 import { Employee, Department, Position, SalaryCalculationBasis, WorkStatus } from '../types';
 import { generateEmployeeCode } from '../data/initialData';
 import { formatVND } from '../utils/payrollCalculator';
+import { buildDepartmentHierarchy, getDepartmentOptionLabel } from '../utils/departmentHelper';
 
 interface EmployeeModalProps {
   isOpen: boolean;
@@ -379,8 +380,10 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
                   onChange={e => setFormData({ ...formData, departmentId: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 >
-                  {departments.map(d => (
-                    <option key={d.id} value={d.id}>{d.name} ({d.code})</option>
+                  {buildDepartmentHierarchy(departments).map(item => (
+                    <option key={item.department.id} value={item.department.id}>
+                      {getDepartmentOptionLabel(item)} ({item.department.code})
+                    </option>
                   ))}
                 </select>
               </div>
