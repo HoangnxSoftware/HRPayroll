@@ -48,6 +48,7 @@ import { recalculateTimekeepingSummary, isEmployeeActiveInMonth, isMonthTimekept
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintTimekeepingModal } from '../components/PrintTimekeepingModal';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { BatchDailyTimekeepingModal } from '../components/BatchDailyTimekeepingModal';
 import { 
   WORK_SHIFTS, 
   SHIFT_MAP, 
@@ -192,6 +193,31 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
     applyFor: 'all',
     departmentId: settings.departments[0]?.id || ''
   });
+
+  // Modal chấm công & OT hàng loạt theo từng ngày
+  const [isBatchDailyModalOpen, setIsBatchDailyModalOpen] = useState(false);
+  const [batchDailyInitialDay, setBatchDailyInitialDay] = useState<number>(1);
+
+  const activeEmployeesInMonth = useMemo(() => {
+    return employees.filter(e => isEmployeeActiveInMonth(e, month, year));
+  }, [employees, month, year]);
+
+  const openBatchDailyModal = (day?: number) => {
+    if (!canEditTimekeeping) return;
+    const defaultDay =
+      day ??
+      (activeSubTab === 'meal_attendance'
+        ? selectedMealDay
+        : (() => {
+            const today = new Date();
+            if (today.getFullYear() === year && today.getMonth() + 1 === month) {
+              return Math.min(today.getDate(), daysInMonth);
+            }
+            return 1;
+          })());
+    setBatchDailyInitialDay(Math.min(Math.max(1, defaultDay), daysInMonth));
+    setIsBatchDailyModalOpen(true);
+  };
 
   const empMap = new Map(employees.map(e => [e.id, e]));
   const depMap = new Map(settings.departments.map(d => [d.id, d.name]));
@@ -1297,8 +1323,17 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
               </button>
 
               <button
+                onClick={() => openBatchDailyModal()}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="Chấm công, phân ca, làm thêm giờ (OT) và ăn ca hàng loạt cho nhiều lao động theo từng ngày"
+              >
+                <Users className="w-4 h-4 text-emerald-400" />
+                <span>Chấm Công Hàng Loạt Theo Ngày</span>
+              </button>
+
+              <button
                 onClick={() => setIsBatchShiftModalOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold text-xs rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title="Phân ca làm việc hàng loạt theo phòng ban"
               >
                 <Layers className="w-4 h-4 text-slate-600" />
@@ -1695,11 +1730,19 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
             </div>
           </div>
           {canEditTimekeeping && (
-            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+            <div className="flex items-center gap-2 flex-wrap shrink-0 self-end sm:self-center">
+              <button
+                type="button"
+                onClick={() => openBatchDailyModal()}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 text-slate-900 border border-slate-300 font-bold rounded-xl shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Users className="w-4 h-4 text-emerald-600" />
+                <span>Chấm Công Hàng Loạt Theo Ngày</span>
+              </button>
               <button
                 type="button"
                 onClick={handleAutoFillMonth}
-                className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>Tự Động Chấm Công Chuẩn</span>
@@ -1720,7 +1763,7 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
                   <th className="p-2 border-r border-slate-200 text-center min-w-[95px] sticky left-[65px] bg-slate-100 z-10">Số CCCD</th>
                   <th className="p-2 border-r border-slate-200 text-left min-w-[130px] sticky left-[160px] bg-slate-100 z-10">Họ và Tên</th>
                   
-                  {/* Days 1..31 */}
+                  {/* Days 1..31 (nhấp vào tiêu đề ngày để chấm công hàng loạt theo ngày) */}
                   {daysArray.map(d => {
                     const isSun = isWeekendDay(d);
                     const isSat = isSaturday(d);
@@ -1728,7 +1771,11 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
                     return (
                       <th 
                         key={d} 
-                        className={`p-1 min-w-[34px] max-w-[42px] border-r border-slate-200 ${
+                        onClick={() => canEditTimekeeping && openBatchDailyModal(d)}
+                        title={canEditTimekeeping ? `Nhấp để chấm công & OT hàng loạt cho Ngày ${d}/${month}/${year}` : undefined}
+                        className={`p-1 min-w-[34px] max-w-[42px] border-r border-slate-200 transition-colors ${
+                          canEditTimekeeping ? 'cursor-pointer hover:bg-emerald-100/90 hover:text-emerald-950' : ''
+                        } ${
                           isHol ? 'bg-amber-100 text-amber-900 font-black' :
                           isSun ? 'bg-red-50 text-red-600 font-black' : 
                           isSat ? 'bg-blue-50 text-blue-700' : ''
@@ -1953,6 +2000,17 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
               <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl">
                 Tổng cộng: <strong>{overtimeLogs.length}</strong> lượt ca ghi nhận
               </span>
+              {canEditTimekeeping && (
+                <button
+                  type="button"
+                  onClick={() => openBatchDailyModal()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-2xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="Chấm công & tăng ca (OT) hàng loạt cho nhiều nhân viên theo từng ngày"
+                >
+                  <Users className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Chấm OT Hàng Loạt Theo Ngày</span>
+                </button>
+              )}
               {canExportData && (
                 <>
                   <button
@@ -3446,6 +3504,24 @@ export const TimekeepingView: React.FC<TimekeepingViewProps> = ({
         customMonth={month}
         customYear={year}
         initialMode={printModalMode}
+      />
+
+      <BatchDailyTimekeepingModal
+        isOpen={isBatchDailyModalOpen}
+        onClose={() => setIsBatchDailyModalOpen(false)}
+        initialDay={batchDailyInitialDay}
+        month={month}
+        year={year}
+        daysInMonth={daysInMonth}
+        activeEmployees={activeEmployeesInMonth}
+        timekeepings={timekeepings}
+        settings={settings}
+        mealRegistrations={mealRegistrations}
+        onBatchUpdateTimekeeping={onBatchUpdateTimekeeping}
+        onAppliedNotice={msg => {
+          setResetSuccessMessage(msg);
+          setTimeout(() => setResetSuccessMessage(null), 6000);
+        }}
       />
 
       <ConfirmModal
