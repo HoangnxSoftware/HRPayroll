@@ -577,6 +577,25 @@ export interface PayrollRecord {
 
 export type PaymentStatus = 'draft' | 'approved' | 'paid';
 
+export type DisbursementPaymentMethod = 'transfer' | 'cash';
+
+export interface SalaryDisbursement {
+  id: string;
+  paymentDate: string; // YYYY-MM-DD (Ngày chi lương)
+  employeeId: string; // ID nhân viên trong hệ thống
+  employeeCode?: string; // Mã nhân viên tại thời điểm chi lương
+  idCardNumber?: string; // Số CCCD tại thời điểm chi lương
+  fullName?: string; // Họ tên người lao động tại thời điểm chi lương
+  departmentId?: string; // Phòng ban tại thời điểm chi lương
+  payrollMonth?: string; // YYYY-MM (Kỳ lương đối chiếu)
+  paidAmount: number; // Số tiền đã thanh toán (VNĐ)
+  paymentMethod?: DisbursementPaymentMethod; // Hình thức chi trả: chuyển khoản | tiền mặt
+  referenceCode?: string; // Số chứng từ / UNC / phiếu chi
+  note?: string; // Diễn giải / ghi chú
+  createdAt?: string; // ISO string
+  createdBy?: string; // Tài khoản tạo bản ghi
+}
+
 
 export type UserRole = 'admin' | 'accountant' | 'payroll' | 'employee';
 

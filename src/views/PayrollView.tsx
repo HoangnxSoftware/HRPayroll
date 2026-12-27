@@ -30,7 +30,13 @@ import {
   Employee, 
   SystemSettings, 
   PaymentStatus, 
-  GoogleSyncState 
+  GoogleSyncState,
+  TimekeepingRecord,
+  InsuranceRecord,
+  MealRegistration,
+  SpecialAllowance,
+  Dependent,
+  SalaryDisbursement
 } from '../types';
 import { formatVND, isEmployeeActiveInMonth } from '../utils/payrollCalculator';
 import {
@@ -40,19 +46,31 @@ import {
 } from '../utils/departmentHelper';
 import { exportPayrollToExcel } from '../utils/excelHelper';
 import { useAuthRole } from '../context/AuthRoleContext';
+import { SalaryDisbursementTab } from '../components/SalaryDisbursementTab';
 
 type PayrollSortField = 'default_employee_order' | 'employeeCode' | 'fullName' | 'idCardNumber' | 'department' | 'netSalary';
 
 interface PayrollViewProps {
   payrolls: PayrollRecord[];
   employees: Employee[];
+  timekeepings?: TimekeepingRecord[];
+  insurances?: InsuranceRecord[];
+  mealRegistrations?: MealRegistration[];
+  specialAllowances?: SpecialAllowance[];
+  dependents?: Dependent[];
+  salaryDisbursements?: SalaryDisbursement[];
   settings: SystemSettings;
   syncState: GoogleSyncState;
+  currentUsername?: string;
   onOpenSync: () => void;
   onPrintPayroll: (departmentId?: string) => void;
   onPrintSlip: (employeeId?: string, initialSelectedIds?: string[]) => void;
   onUpdatePayrollStatus: (payrollId: string, status: PaymentStatus) => void;
   onUpdateAdvancePayment: (payrollId: string, amount: number) => void;
+  onAddDisbursement?: (item: SalaryDisbursement) => void;
+  onBatchAddDisbursements?: (items: SalaryDisbursement[]) => void;
+  onUpdateDisbursement?: (item: SalaryDisbursement) => void;
+  onDeleteDisbursement?: (id: string) => void;
   onNavigateToAnnual?: () => void;
   onReorderEmployees?: (newEmployees: Employee[]) => void;
 }
@@ -60,18 +78,30 @@ interface PayrollViewProps {
 export const PayrollView: React.FC<PayrollViewProps> = ({
   payrolls,
   employees,
+  timekeepings = [],
+  insurances = [],
+  mealRegistrations = [],
+  specialAllowances = [],
+  dependents = [],
+  salaryDisbursements = [],
   settings,
   syncState,
+  currentUsername,
   onOpenSync,
   onPrintPayroll,
   onPrintSlip,
   onUpdatePayrollStatus,
   onUpdateAdvancePayment,
+  onAddDisbursement,
+  onBatchAddDisbursements,
+  onUpdateDisbursement,
+  onDeleteDisbursement,
   onNavigateToAnnual,
   onReorderEmployees
 }) => {
   const { canApprovePayroll, canEditPayroll, canExportData, canEditEmployees, currentUserRole, selectedEmployeeIdForSelf } = useAuthRole();
   const canModifyAdvance = canApprovePayroll || canEditPayroll;
+  const [activeSubTab, setActiveSubTab] = useState<'payroll' | 'disbursement'>('payroll');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterDepartment, setFilterDepartment] = useState('all');
   const [filterStatus, setFilterStatus] = useState('all');
@@ -279,6 +309,56 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
         </div>
       </div>
 
+      {/* Sub-tab Navigation: Bảng thanh toán lương | Bảng chi lương (công nợ) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('payroll')}
+            className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeSubTab === 'payroll'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Bảng Thanh Toán Lương (Tháng {settings.currentMonth}/{settings.currentYear})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('disbursement')}
+            className={`px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeSubTab === 'disbursement'
+                ? 'bg-white text-emerald-800 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Bảng Chi Lương &amp; Công Nợ ({salaryDisbursements.length})
+          </button>
+        </div>
+      </div>
+
+      {activeSubTab === 'disbursement' ? (
+        <SalaryDisbursementTab
+          employees={employees}
+          timekeepings={timekeepings}
+          insurances={insurances}
+          mealRegistrations={mealRegistrations}
+          specialAllowances={specialAllowances}
+          dependents={dependents}
+          salaryDisbursements={salaryDisbursements}
+          settings={settings}
+          canModify={canModifyAdvance}
+          canExport={canExportData}
+          currentUserRole={currentUserRole}
+          selectedEmployeeIdForSelf={selectedEmployeeIdForSelf}
+          currentUsername={currentUsername}
+          onAddDisbursement={item => onAddDisbursement?.(item)}
+          onBatchAddDisbursements={items => onBatchAddDisbursements?.(items)}
+          onUpdateDisbursement={item => onUpdateDisbursement?.(item)}
+          onDeleteDisbursement={id => onDeleteDisbursement?.(id)}
+        />
+      ) : (
+      <>
       {/* Banner thông báo tháng chưa chấm công */}
       {totalGross === 0 && payrolls.length > 0 && (
         <div className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-2xl text-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
@@ -797,6 +877,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

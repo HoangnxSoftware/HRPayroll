@@ -31,7 +31,8 @@ import {
   TaxExemptionPeriod,
   TaxCalculationMethod,
   PaymentStatus,
-  ActivityLogEntry
+  ActivityLogEntry,
+  SalaryDisbursement
 } from '../types';
 import {
   normalizeToMonthKey,
@@ -49,6 +50,7 @@ export interface FullPayrollData {
   specialAllowances: SpecialAllowance[];
   timekeepings: TimekeepingRecord[];
   payrolls: PayrollRecord[];
+  salaryDisbursements?: SalaryDisbursement[];
   users?: AppUser[];
   activityLogs?: ActivityLogEntry[];
 }
@@ -148,6 +150,7 @@ export const SHEET_NAMES = [
   'PhuCap_DacThu',
   'Bang_ChamCong',
   'Bang_ThanhToanLuong',
+  'Bang_ChiLuong',
   'TaiKhoan_NguoiDung',
   'NgayCongChuan_Thang',
   'CauHinh_TyLeBHXH',
@@ -1659,6 +1662,51 @@ export const exportDataToGoogleSheets = async (
       })
   ];
 
+  // 3.19 Sheet Bang_ChiLuong (Theo dõi chi lương & công nợ lương)
+  const empByIdMap = new Map((data.employees || []).map(e => [e.id, e]));
+  const disbursementHeader = [
+    'ID',
+    'Ngày Chi Lương',
+    'Kỳ Lương (YYYY-MM)',
+    'Mã Nhân Viên',
+    'Số CCCD',
+    'Họ Tên Người Lao Động',
+    'Phòng Ban',
+    'Số Tiền Đã Thanh Toán',
+    'Hình Thức Chi Trả',
+    'Số Chứng Từ / UNC',
+    'Ghi Chú',
+    'ID Nhân Viên',
+    'Người Tạo',
+    'Thời Gian Tạo'
+  ];
+  const disbursementRows: string[][] = [
+    disbursementHeader,
+    ...(data.salaryDisbursements || [])
+      .slice()
+      .sort((a, b) => (b.paymentDate || '').localeCompare(a.paymentDate || '') || (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .map(item => {
+        const emp = empByIdMap.get(item.employeeId);
+        const depId = item.departmentId || emp?.departmentId || '';
+        return [
+          item.id,
+          item.paymentDate || '',
+          item.payrollMonth || '',
+          item.employeeCode || emp?.employeeCode || '',
+          item.idCardNumber || emp?.idCardNumber || '',
+          item.fullName || emp?.fullName || '',
+          depMap.get(depId) || depId || '',
+          String(item.paidAmount || 0),
+          item.paymentMethod === 'cash' ? 'Tiền mặt' : 'Chuyển khoản',
+          item.referenceCode || '',
+          item.note || '',
+          item.employeeId || '',
+          item.createdBy || '',
+          item.createdAt || ''
+        ];
+      })
+  ];
+
   // 6. Gửi toàn bộ các bảng dữ liệu bằng API values:batchUpdate duy nhất với valueInputOption: 'RAW'
   // RAW đảm bảo Google Sheets lưu trữ nguyên bản toàn bộ dưới dạng TEXT, không tự động parse số hay ngày tháng!
   const updates = [
@@ -1678,6 +1726,7 @@ export const exportDataToGoogleSheets = async (
     { range: 'PhuCap_DacThu!A1', values: allowanceRows },
     { range: 'Bang_ChamCong!A1', values: timekeepingRows },
     { range: 'Bang_ThanhToanLuong!A1', values: payrollRows },
+    { range: 'Bang_ChiLuong!A1', values: disbursementRows },
     { range: 'NgayCongChuan_Thang!A1', values: monthlyStandardRows },
     { range: 'CauHinh_TyLeBHXH!A1', values: insuranceRatePeriodRows },
     { range: 'CauHinh_LuongThue_ThoiDiem!A1', values: payrollTaxPeriodRows },
@@ -2005,6 +2054,7 @@ export const createEmptyCompanyData = (newCompany: NewCompanyInput): FullPayroll
     specialAllowances: [],
     timekeepings: [],
     payrolls: [],
+    salaryDisbursements: [],
     activityLogs: []
   };
 };
@@ -2258,6 +2308,7 @@ export const importFullDataFromGoogleSheets = async (
     { tab: 'PhuCap_DacThu', range: 'PhuCap_DacThu!A1:I5000' },
     { tab: 'Bang_ChamCong', range: 'Bang_ChamCong!A1:AT5000' },
     { tab: 'Bang_ThanhToanLuong', range: 'Bang_ThanhToanLuong!A1:AG5000' },
+    { tab: 'Bang_ChiLuong', range: 'Bang_ChiLuong!A1:N10000' },
     { tab: 'TaiKhoan_NguoiDung', range: 'TaiKhoan_NguoiDung!A1:I1000' },
     { tab: 'NhatKy_HoatDong', range: 'NhatKy_HoatDong!A1:K5000' }
   ];
@@ -3700,6 +3751,69 @@ export const importFullDataFromGoogleSheets = async (
     }
   }
 
+  // 15. Đọc Bảng Chi Lương / Công Nợ Lương (Bang_ChiLuong)
+  result.salaryDisbursements = [];
+  {
+    const disbRows = getTabRows('Bang_ChiLuong', 1);
+    if (disbRows.length > 0) {
+      const cccdToEmpIdMap = new Map<string, string>();
+      (result.employees || []).forEach(e => {
+        const cccd = (e.idCardNumber || '').trim();
+        if (cccd && !cccdToEmpIdMap.has(cccd)) {
+          cccdToEmpIdMap.set(cccd, e.id);
+        }
+      });
+      result.salaryDisbursements = disbRows
+        .filter(r => r && (r[0] || r[1] || r[3] || r[4]))
+        .map((r, idx): SalaryDisbursement => {
+          const rawId = String(r[0] || '').trim();
+          const paymentDate = String(r[1] || '').trim();
+          const payrollMonth = String(r[2] || '').trim();
+          const empCode = String(r[3] || '').trim();
+          const idCardNumber = String(r[4] || '').trim();
+          const fullName = String(r[5] || '').trim();
+          const deptRaw = String(r[6] || '').trim().toLowerCase();
+          const paidAmount = Math.max(0, Number(String(r[7] || '0').replace(/[^\d.-]/g, '')) || 0);
+          const methodStr = String(r[8] || '').trim().toLowerCase();
+          const paymentMethod = methodStr.includes('mặt') || methodStr === 'cash' ? 'cash' : 'transfer';
+          const referenceCode = String(r[9] || '').trim();
+          const note = String(r[10] || '').trim();
+          const rawEmpId = String(r[11] || '').trim();
+          const createdBy = String(r[12] || '').trim();
+          const createdAt = String(r[13] || '').trim();
+
+          const resolvedEmpId =
+            (rawEmpId && empIdSet.has(rawEmpId) ? rawEmpId : '') ||
+            (idCardNumber && cccdToEmpIdMap.get(idCardNumber)) ||
+            (empCode && codeToEmpId.get(empCode.toLowerCase())) ||
+            rawEmpId ||
+            '';
+
+          const resolvedDepId =
+            depNameToId.get(deptRaw) ||
+            depCodeToId.get(deptRaw) ||
+            (result.employees?.find(e => e.id === resolvedEmpId)?.departmentId || '');
+
+          return {
+            id: rawId || `disb-imp-${idx + 1}`,
+            paymentDate,
+            payrollMonth,
+            employeeId: resolvedEmpId,
+            employeeCode: empCode,
+            idCardNumber,
+            fullName,
+            departmentId: resolvedDepId,
+            paidAmount,
+            paymentMethod,
+            referenceCode: referenceCode || undefined,
+            note: note || undefined,
+            createdBy: createdBy || undefined,
+            createdAt: createdAt || undefined
+          };
+        });
+    }
+  }
+
   // Đọc thời điểm cập nhật gần nhất từ Drive metadata & đánh dấu đã nạp xong hoàn toàn
   try {
     const meta = await fetchDriveFileMeta(cleanId);
@@ -3909,6 +4023,12 @@ export const mergeTwoWayPayrollData = (
     l => l.id,
     l => l.id
   );
+  const disbMerge = mergeByKey(
+    localData.salaryDisbursements || [],
+    remoteData.salaryDisbursements,
+    d => d.id,
+    d => d.id
+  );
 
   return {
     mergedData: {
@@ -3920,6 +4040,7 @@ export const mergeTwoWayPayrollData = (
       specialAllowances: allowMerge.merged,
       timekeepings: tkMerge.merged,
       payrolls: localData.payrolls,
+      salaryDisbursements: disbMerge.merged,
       users: userMerge.merged,
       activityLogs: logMerge.merged.sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
     },

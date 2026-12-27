@@ -12,7 +12,8 @@ import {
   GoogleSyncState,
   PaymentStatus,
   ActivityLogEntry,
-  UserRole
+  UserRole,
+  SalaryDisbursement
 } from './types';
 import { calculateEmployeePayroll, isEmployeeActiveInMonth } from './utils/payrollCalculator';
 import {
@@ -40,7 +41,8 @@ import {
   sanitizeMealRegistrations,
   sanitizeSpecialAllowances,
   sanitizeTimekeepings,
-  sanitizeActivityLogs
+  sanitizeActivityLogs,
+  sanitizeSalaryDisbursements
 } from './utils/sanitizeData';
 
 import { AuthRoleProvider, useAuthRole } from './context/AuthRoleContext';
@@ -222,6 +224,16 @@ function PayrollAppContent() {
     return [];
   });
 
+  const [salaryDisbursements, setSalaryDisbursements] = useState<SalaryDisbursement[]>(() => {
+    try {
+      const saved = localStorage.getItem('payroll_salary_disbursements_data');
+      if (saved) return sanitizeSalaryDisbursements(JSON.parse(saved));
+    } catch (e) {
+      console.warn('Lỗi đọc salaryDisbursements từ localStorage:', e);
+    }
+    return [];
+  });
+
   // Tự động lưu cấu hình và dữ liệu vào localStorage
   useEffect(() => {
     try {
@@ -272,6 +284,12 @@ function PayrollAppContent() {
       localStorage.setItem('payroll_activity_logs_data', JSON.stringify(activityLogs));
     } catch (e) {}
   }, [activityLogs]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('payroll_salary_disbursements_data', JSON.stringify(salaryDisbursements));
+    } catch (e) {}
+  }, [salaryDisbursements]);
 
   // Sync State with Google Sheets / Drive (OAuth & hydration always re-verified per session)
   const [hydrationStatus, setHydrationStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
@@ -329,7 +347,7 @@ function PayrollAppContent() {
     if (hydrationStatus === 'ready') {
       setSyncState(prev => (prev.hasUnsyncedChanges ? prev : { ...prev, hasUnsyncedChanges: true }));
     }
-  }, [settings, employees, dependents, insurances, mealRegistrations, specialAllowances, timekeepings, users, activityLogs, hydrationStatus]);
+  }, [settings, employees, dependents, insurances, mealRegistrations, specialAllowances, timekeepings, salaryDisbursements, users, activityLogs, hydrationStatus]);
 
   // Tự động lưu trạng thái đồng bộ và lưu đường dẫn file cơ sở dữ liệu để phục vụ lần đăng nhập tiếp theo
   useEffect(() => {
@@ -608,9 +626,10 @@ function PayrollAppContent() {
     specialAllowances,
     timekeepings,
     payrolls,
+    salaryDisbursements,
     users,
     activityLogs
-  }), [settings, employees, dependents, insurances, mealRegistrations, specialAllowances, timekeepings, payrolls, users, activityLogs]);
+  }), [settings, employees, dependents, insurances, mealRegistrations, specialAllowances, timekeepings, payrolls, salaryDisbursements, users, activityLogs]);
 
   const hydrationStats: HydrationStats = useMemo(() => ({
     employees: employees.length,
@@ -657,6 +676,7 @@ function PayrollAppContent() {
       setMealRegistrations([]);
       setSpecialAllowances([]);
       setTimekeepings([]);
+      setSalaryDisbursements([]);
       setActivityLogs([]);
     });
   }, [abortAutoSync, runWithoutDirtyMark]);
@@ -728,6 +748,7 @@ function PayrollAppContent() {
       if (imported.mealRegistrations !== undefined) setMealRegistrations(sanitizeMealRegistrations(imported.mealRegistrations));
       if (imported.specialAllowances !== undefined) setSpecialAllowances(sanitizeSpecialAllowances(imported.specialAllowances));
       if (imported.timekeepings !== undefined) setTimekeepings(sanitizeTimekeepings(imported.timekeepings));
+      if (imported.salaryDisbursements !== undefined) setSalaryDisbursements(sanitizeSalaryDisbursements(imported.salaryDisbursements));
       if (imported.activityLogs !== undefined) setActivityLogs(sanitizeActivityLogs(imported.activityLogs));
       if (imported.users && imported.users.length > 0) {
         syncOfficialUsersFromSheet(imported.users);
@@ -793,6 +814,7 @@ function PayrollAppContent() {
       setMealRegistrations(sanitizeMealRegistrations(newData.mealRegistrations));
       setSpecialAllowances(sanitizeSpecialAllowances(newData.specialAllowances));
       setTimekeepings(sanitizeTimekeepings(newData.timekeepings));
+      setSalaryDisbursements(sanitizeSalaryDisbursements(newData.salaryDisbursements ?? []));
       setActivityLogs([initialLog]);
       resetOfficialUsersForNewDatabase();
     });
@@ -874,6 +896,7 @@ function PayrollAppContent() {
         const sanitizedMeals = sanitizeMealRegistrations(fullData.mealRegistrations ?? []);
         const sanitizedAllowances = sanitizeSpecialAllowances(fullData.specialAllowances ?? []);
         const sanitizedTks = sanitizeTimekeepings(fullData.timekeepings ?? []);
+        const sanitizedDisb = sanitizeSalaryDisbursements(fullData.salaryDisbursements ?? []);
         const sanitizedLogs = sanitizeActivityLogs(fullData.activityLogs ?? []);
 
         try {
@@ -889,6 +912,7 @@ function PayrollAppContent() {
           setMealRegistrations(sanitizedMeals);
           setSpecialAllowances(sanitizedAllowances);
           setTimekeepings(sanitizedTks);
+          setSalaryDisbursements(sanitizedDisb);
           setActivityLogs(sanitizedLogs);
           if (fullData.users && fullData.users.length > 0) {
             syncOfficialUsersFromSheet(fullData.users);
@@ -1379,6 +1403,56 @@ function PayrollAppContent() {
     );
   };
 
+  // Salary Disbursement (Bảng chi lương / theo dõi công nợ lương) CRUD handlers
+  const handleAddDisbursement = (item: SalaryDisbursement) => {
+    setSalaryDisbursements(prev => [item, ...prev]);
+    const emp = employees.find(e => e.id === item.employeeId);
+    logActivity(
+      'Bảng chi lương',
+      'Thêm mới',
+      `Chi lương ngày ${item.paymentDate} cho ${emp ? `${emp.fullName} (${emp.employeeCode})` : item.fullName || item.employeeId}`,
+      `Số tiền: ${item.paidAmount.toLocaleString('vi-VN')} đ${item.payrollMonth ? ` · Kỳ lương: ${item.payrollMonth}` : ''}`
+    );
+  };
+
+  const handleBatchAddDisbursements = (items: SalaryDisbursement[]) => {
+    if (!items || items.length === 0) return;
+    setSalaryDisbursements(prev => [...items, ...prev]);
+    const totalAmount = items.reduce((s, i) => s + (i.paidAmount || 0), 0);
+    logActivity(
+      'Bảng chi lương',
+      'Nhập Excel',
+      `Nhập ${items.length} dòng chi lương từ Excel`,
+      `Tổng số tiền: ${totalAmount.toLocaleString('vi-VN')} đ`
+    );
+  };
+
+  const handleUpdateDisbursement = (updated: SalaryDisbursement) => {
+    setSalaryDisbursements(prev => prev.map(d => (d.id === updated.id ? updated : d)));
+    const emp = employees.find(e => e.id === updated.employeeId);
+    logActivity(
+      'Bảng chi lương',
+      'Cập nhật',
+      `Cập nhật chi lương ngày ${updated.paymentDate} cho ${emp ? `${emp.fullName} (${emp.employeeCode})` : updated.fullName || updated.employeeId}`,
+      `Số tiền: ${updated.paidAmount.toLocaleString('vi-VN')} đ`
+    );
+  };
+
+  const handleDeleteDisbursement = (id: string) => {
+    const target = salaryDisbursements.find(d => d.id === id);
+    deletedIdsRef.current.add(id);
+    setSalaryDisbursements(prev => prev.filter(d => d.id !== id));
+    if (target) {
+      const emp = employees.find(e => e.id === target.employeeId);
+      logActivity(
+        'Bảng chi lương',
+        'Xóa',
+        `Xóa bản ghi chi lương ngày ${target.paymentDate} của ${emp ? `${emp.fullName} (${emp.employeeCode})` : target.fullName || target.employeeId}`,
+        `Số tiền: ${target.paidAmount.toLocaleString('vi-VN')} đ`
+      );
+    }
+  };
+
   const handleReconnectGoogleDrive = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setDriveReconnectError('Thiết bị đang ngoại tuyến. Vui lòng kiểm tra kết nối Internet trước khi kết nối lại Google Drive.');
@@ -1550,7 +1624,7 @@ function PayrollAppContent() {
     if (isWorkspaceHydrated) {
       fullSyncNeededRef.current = true;
     }
-  }, [settings, employees, dependents, insurances, mealRegistrations, specialAllowances, timekeepings, users, isWorkspaceHydrated]);
+  }, [settings, employees, dependents, insurances, mealRegistrations, specialAllowances, timekeepings, salaryDisbursements, users, isWorkspaceHydrated]);
 
   // Serialized debounced automatic sync to Google Sheets whenever any module data/settings changes
   const latestFullPayrollDataRef = useRef(fullPayrollData);
@@ -1696,6 +1770,7 @@ function PayrollAppContent() {
     mealRegistrations,
     specialAllowances,
     timekeepings,
+    salaryDisbursements,
     users,
     activityLogs,
     isAuthenticated,
@@ -2010,8 +2085,15 @@ function PayrollAppContent() {
             <PayrollView
               payrolls={payrolls}
               employees={employees}
+              timekeepings={timekeepings}
+              insurances={insurances}
+              mealRegistrations={mealRegistrations}
+              specialAllowances={specialAllowances}
+              dependents={dependents}
+              salaryDisbursements={salaryDisbursements}
               settings={settings}
               syncState={syncState}
+              currentUsername={currentUser?.username}
               onOpenSync={() => setIsSyncModalOpen(true)}
               onPrintPayroll={(depId) => {
                 setPrintPayrollDepartmentId(depId);
@@ -2020,6 +2102,10 @@ function PayrollAppContent() {
               onPrintSlip={handleOpenPrintSlip}
               onUpdatePayrollStatus={handleUpdatePayrollStatus}
               onUpdateAdvancePayment={handleUpdateAdvancePayment}
+              onAddDisbursement={handleAddDisbursement}
+              onBatchAddDisbursements={handleBatchAddDisbursements}
+              onUpdateDisbursement={handleUpdateDisbursement}
+              onDeleteDisbursement={handleDeleteDisbursement}
               onNavigateToAnnual={() => setActiveTab('annual_payroll')}
               onReorderEmployees={setEmployees}
             />

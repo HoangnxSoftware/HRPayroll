@@ -10,7 +10,9 @@ import {
   MealRegistration,
   SpecialAllowance,
   Dependent,
-  RelationshipType
+  RelationshipType,
+  SalaryDisbursement,
+  DisbursementPaymentMethod
 } from '../types';
 import { buildDepartmentHierarchy } from './departmentHelper';
 
@@ -1816,4 +1818,560 @@ export const exportOvertimeLogsToExcel = (
   XLSX.utils.book_append_sheet(wb, ws, `Nhat_Ky_OT_T${month}`);
   XLSX.writeFile(wb, `Nhat_Ky_Lam_Them_Gio_OT_T${month}_${year}.xlsx`);
 };
+
+// =============================================================================
+// BẢNG CHI LƯƠNG (THEO DÕI CÔNG NỢ LƯƠNG): MẪU EXCEL, ĐỌC & KIỂM TRA, XUẤT FILE
+// =============================================================================
+
+export interface ParsedDisbursementImportRow {
+  rowIndex: number;
+  selected: boolean;
+  paymentDate: string; // YYYY-MM-DD
+  rawPaymentDate: string;
+  payrollMonth: string; // YYYY-MM
+  rawPayrollMonth: string;
+  payrollMonthMissing: boolean;
+  employeeCodeFromExcel: string;
+  idCardNumberFromExcel: string;
+  fullNameFromExcel: string;
+  departmentFromExcel: string;
+  excelNetSalary?: number;
+  paidAmount: number;
+  paymentMethod: DisbursementPaymentMethod;
+  referenceCode: string;
+  note: string;
+  // Kết quả đối chiếu nhân viên hệ thống
+  matchedEmployeeId: string;
+  matchedByCodeId: string;
+  matchedByCccdId: string;
+  matchConflict: boolean; // Mã NV và Số CCCD trỏ đến 2 người khác nhau!
+  nameMismatch: boolean; // Họ tên Excel khác Họ tên hệ thống
+  departmentMismatch: boolean; // Phòng ban Excel khác Phòng ban hệ thống
+}
+
+const parseExcelMoneyAmount = (rawVal: unknown, formattedVal: unknown): number => {
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+    return Math.round(rawVal);
+  }
+  const str = String(formattedVal || rawVal || '').trim();
+  if (!str) return 0;
+  // Loại bỏ đơn vị tiền tệ và khoảng trắng
+  let cleaned = str.replace(/[^\d.,-]/g, '');
+  if (!cleaned) return 0;
+  // Xử lý dạng "12.500.000" hoặc "12,500,000" hoặc "12,500,000.00"
+  const lastDot = cleaned.lastIndexOf('.');
+  const lastComma = cleaned.lastIndexOf(',');
+  if (lastDot !== -1 && lastComma !== -1) {
+    if (lastDot > lastComma) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(/\./g, '').replace(/,/g, '.');
+    }
+  } else if (lastDot !== -1) {
+    const parts = cleaned.split('.');
+    if (parts.length > 2 || (parts[1] && parts[1].length === 3)) {
+      cleaned = cleaned.replace(/\./g, '');
+    }
+  } else if (lastComma !== -1) {
+    const parts = cleaned.split(',');
+    if (parts.length > 2 || (parts[1] && parts[1].length === 3)) {
+      cleaned = cleaned.replace(/,/g, '');
+    } else {
+      cleaned = cleaned.replace(/,/g, '.');
+    }
+  }
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? Math.round(num) : 0;
+};
+
+const parseExcelPayrollMonthLoose = (rawVal: unknown, formattedVal: unknown): string => {
+  if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
+    return rawVal.toISOString().slice(0, 7);
+  }
+  if (typeof rawVal === 'number' && rawVal > 1000 && rawVal < 100000) {
+    const utcDays = Math.floor(rawVal - 25569);
+    const d = new Date(utcDays * 86400 * 1000);
+    if (!isNaN(d.getTime())) return d.toISOString().slice(0, 7);
+  }
+  const str = String(formattedVal || rawVal || '').trim();
+  if (!str) return '';
+  const cleaned = stripViAccents(normalizeExcelKey(str));
+  // "thang 09/2026" hoặc "t9/2026"
+  const tmy = cleaned.match(/(?:thang|t)\s*(\d{1,2})\s*[-/]\s*(\d{4})/);
+  if (tmy) return `${tmy[2]}-${tmy[1].padStart(2, '0')}`;
+  const ym = str.match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/);
+  if (ym) return `${ym[1]}-${ym[2].padStart(2, '0')}`;
+  const my = str.match(/^(\d{1,2})[-/](\d{4})$/);
+  if (my) return `${my[2]}-${my[1].padStart(2, '0')}`;
+  const dmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}`;
+  return '';
+};
+
+const compareViNamesNormalized = (a: string, b: string): boolean => {
+  const na = stripViAccents(normalizeExcelKey(a)).replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  const nb = stripViAccents(normalizeExcelKey(b)).replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+  if (!na || !nb) return true;
+  return na === nb;
+};
+
+const evaluateDisbursementEmployeeMatch = (
+  codeRaw: string,
+  cccdRaw: string,
+  nameRaw: string,
+  deptRaw: string,
+  employees: Employee[],
+  departments: Department[]
+) => {
+  const codeNorm = codeRaw.trim().toLowerCase();
+  const cccdNorm = cccdRaw.trim().replace(/\s+/g, '');
+
+  const byCode = codeNorm
+    ? employees.find(e => (e.employeeCode || '').trim().toLowerCase() === codeNorm)
+    : undefined;
+  const byCccdMatches = cccdNorm
+    ? employees.filter(e => (e.idCardNumber || '').trim().replace(/\s+/g, '') === cccdNorm)
+    : [];
+  const byCccd =
+    byCccdMatches.length === 1
+      ? byCccdMatches[0]
+      : byCccdMatches.length > 1
+      ? (byCode && byCccdMatches.some(e => e.id === byCode.id)
+          ? byCode
+          : byCccdMatches.find(e => nameRaw && compareViNamesNormalized(e.fullName, nameRaw)) || byCccdMatches[0])
+      : undefined;
+
+  const matchConflict = Boolean(byCode && byCccd && byCode.id !== byCccd.id);
+  // Ưu tiên khớp theo Số CCCD nếu có, sau đó theo Mã NV
+  const matchedEmp = matchConflict ? byCccd : (byCccd || byCode);
+
+  const nameMismatch = Boolean(matchedEmp && nameRaw.trim() && !compareViNamesNormalized(matchedEmp.fullName, nameRaw));
+
+  let departmentMismatch = false;
+  if (matchedEmp && deptRaw.trim()) {
+    const depNorm = stripViAccents(normalizeExcelKey(deptRaw));
+    const empDep = departments.find(d => d.id === matchedEmp.departmentId);
+    if (empDep) {
+      const empDepName = stripViAccents(normalizeExcelKey(empDep.name));
+      const empDepCode = stripViAccents(normalizeExcelKey(empDep.code));
+      const matchesDep =
+        depNorm === empDepName ||
+        depNorm === empDepCode ||
+        depNorm.includes(empDepName) ||
+        empDepName.includes(depNorm);
+      if (!matchesDep) {
+        departmentMismatch = true;
+      }
+    }
+  }
+
+  return {
+    matchedEmployeeId: matchedEmp?.id || '',
+    matchedByCodeId: byCode?.id || '',
+    matchedByCccdId: byCccd?.id || '',
+    matchConflict,
+    nameMismatch,
+    departmentMismatch
+  };
+};
+
+/**
+ * Tải file Excel mẫu Bảng Chi Lương (định dạng text cho Mã NV, CCCD, Ngày chi, Kỳ lương).
+ * Nếu đã có danh sách nhân sự, điền sẵn thông tin thật & công nợ tháng hiện hành để đối chiếu nhanh.
+ */
+export const downloadDisbursementTemplate = (
+  employees: Employee[],
+  settings: SystemSettings,
+  currentMonthNetMap?: Map<string, number>,
+  remainingDebtMap?: Map<string, number>
+) => {
+  const depMap = new Map((settings.departments || []).map(d => [d.id, d.name]));
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const currentMonthKey = `${settings.currentYear}-${String(settings.currentMonth).padStart(2, '0')}`;
+
+  const activeEmps = employees.filter(e => e.workStatus !== 'resigned');
+  const rows = activeEmps.length > 0
+    ? activeEmps.map(emp => {
+        const netVal = currentMonthNetMap?.get(emp.id) ?? 0;
+        const remainVal = remainingDebtMap?.get(emp.id) ?? netVal;
+        return {
+          'Ngày Chi Lương (YYYY-MM-DD)': todayStr,
+          'Kỳ Lương (YYYY-MM)': currentMonthKey,
+          'Mã Nhân Viên': emp.employeeCode,
+          'Số CCCD': emp.idCardNumber || '',
+          'Họ Tên Người Lao Động': emp.fullName,
+          'Phòng Ban': depMap.get(emp.departmentId) || '',
+          'Lương Thực Lĩnh (Tham chiếu)': netVal,
+          'Số Tiền Đã Thanh Toán': remainVal > 0 ? remainVal : 0,
+          'Hình Thức Chi Trả': 'Chuyển khoản',
+          'Số Chứng Từ / UNC': '',
+          'Ghi Chú': `Chi lương kỳ ${currentMonthKey}`
+        };
+      })
+    : [
+        {
+          'Ngày Chi Lương (YYYY-MM-DD)': todayStr,
+          'Kỳ Lương (YYYY-MM)': currentMonthKey,
+          'Mã Nhân Viên': '',
+          'Số CCCD': '',
+          'Họ Tên Người Lao Động': '',
+          'Phòng Ban': '',
+          'Lương Thực Lĩnh (Tham chiếu)': 0,
+          'Số Tiền Đã Thanh Toán': 0,
+          'Hình Thức Chi Trả': 'Chuyển khoản',
+          'Số Chứng Từ / UNC': '',
+          'Ghi Chú': 'Điền thông tin chi lương theo đúng Mã NV & Số CCCD'
+        }
+      ];
+
+  const ws = XLSX.utils.json_to_sheet(rows);
+  setWorksheetTextColumns(ws, [
+    'Ngày Chi Lương (YYYY-MM-DD)',
+    'Kỳ Lương (YYYY-MM)',
+    'Mã Nhân Viên',
+    'Số CCCD'
+  ]);
+  ws['!cols'] = [
+    { wch: 24 },
+    { wch: 18 },
+    { wch: 15 },
+    { wch: 18 },
+    { wch: 26 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 22 },
+    { wch: 16 },
+    { wch: 18 },
+    { wch: 28 }
+  ];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Mau_Bang_Chi_Luong');
+  XLSX.writeFile(wb, `Mau_Bang_Chi_Luong_${settings.currentMonth}_${settings.currentYear}.xlsx`);
+};
+
+/**
+ * Đọc file Excel Bảng Chi Lương để đưa vào bảng kiểm tra thông tin lao động trước khi lưu.
+ */
+export const readDisbursementExcel = async (
+  file: File,
+  employees: Employee[],
+  departments: Department[],
+  defaultMonthKey: string
+): Promise<ParsedDisbursementImportRow[]> => {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = new Uint8Array(e.target?.result as ArrayBuffer);
+        const workbook = XLSX.read(data, { type: 'array' });
+        const firstSheetName = workbook.SheetNames[0];
+        const worksheet = workbook.Sheets[firstSheetName];
+
+        const matrix = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '' });
+        let headerRowIdx = 0;
+        const headerHints = [
+          'ngay chi',
+          'ngay thanh toan',
+          'ma nv',
+          'ma nhan vien',
+          'cccd',
+          'can cuoc',
+          'ho ten',
+          'thanh toan',
+          'tien chi',
+          'chi luong',
+          'thuc linh',
+          'ky luong'
+        ];
+        for (let r = 0; r < Math.min(matrix.length, 10); r++) {
+          const rowCells = (matrix[r] || []).map(cell => cleanHeaderKey(cell));
+          const hitCount = rowCells.filter(c => headerHints.some(h => c.includes(h))).length;
+          if (hitCount >= 2) {
+            headerRowIdx = r;
+            break;
+          }
+        }
+
+        const jsonRaw = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { range: headerRowIdx, raw: true, defval: '' });
+        const jsonFormatted = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { range: headerRowIdx, raw: false, defval: '' });
+
+        const extractField = (
+          rawRow: Record<string, any>,
+          fmtRow: Record<string, any>,
+          aliases: string[],
+          preferFormatted = false
+        ): { raw: any; formatted: string } => {
+          const rawKeys = Object.keys(rawRow);
+          let matchedKey: string | undefined;
+          for (const alias of aliases) {
+            const aliasNorm = normalizeExcelKey(alias);
+            matchedKey = rawKeys.find(rk => normalizeExcelKey(rk) === aliasNorm);
+            if (matchedKey !== undefined) break;
+          }
+          if (matchedKey === undefined) {
+            for (const alias of aliases) {
+              const aliasClean = cleanHeaderKey(alias);
+              matchedKey = rawKeys.find(rk => cleanHeaderKey(rk) === aliasClean);
+              if (matchedKey !== undefined) break;
+            }
+          }
+          if (matchedKey === undefined) {
+            for (const alias of aliases) {
+              const aliasClean = cleanHeaderKey(alias);
+              matchedKey = rawKeys.find(rk => cleanHeaderKey(rk).includes(aliasClean));
+              if (matchedKey !== undefined) break;
+            }
+          }
+          if (matchedKey === undefined) return { raw: '', formatted: '' };
+          const rawVal = rawRow[matchedKey];
+          const fmtVal = fmtRow?.[matchedKey];
+          const fmtStr = fmtVal !== undefined && fmtVal !== null ? String(fmtVal).trim() : '';
+          const rawStr = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
+          if (preferFormatted) {
+            const usableFmt = fmtStr && !/e\+/i.test(fmtStr) ? fmtStr : rawStr;
+            return { raw: rawVal, formatted: usableFmt };
+          }
+          return { raw: rawVal, formatted: fmtStr || rawStr };
+        };
+
+        const results: ParsedDisbursementImportRow[] = [];
+
+        jsonRaw.forEach((rawRow, idx) => {
+          const fmtRow = jsonFormatted[idx] || {};
+
+          const payDateF = extractField(rawRow, fmtRow, [
+            'Ngày Chi Lương (YYYY-MM-DD)',
+            'Ngày chi lương',
+            'Ngày thanh toán',
+            'Ngày trả lương',
+            'Ngày chi',
+            'Ngày chứng từ',
+            'Ngày',
+            'Payment Date'
+          ]);
+          const monthF = extractField(rawRow, fmtRow, [
+            'Kỳ Lương (YYYY-MM)',
+            'Kỳ lương',
+            'Tháng lương',
+            'Kỳ thanh toán',
+            'Tháng chi',
+            'Tháng',
+            'Payroll Month',
+            'Month'
+          ]);
+          const codeF = extractField(rawRow, fmtRow, [
+            'Mã Nhân Viên',
+            'Mã NV',
+            'Ma NV',
+            'Employee Code',
+            'Code'
+          ], true);
+          const cccdF = extractField(rawRow, fmtRow, [
+            'Số CCCD',
+            'Số Căn Cước',
+            'Số căn cước công dân',
+            'CCCD',
+            'CMND',
+            'CCCD/CMND',
+            'ID Card'
+          ], true);
+          const nameF = extractField(rawRow, fmtRow, [
+            'Họ Tên Người Lao Động',
+            'Họ và Tên Người Lao Động',
+            'Họ và tên',
+            'Họ tên',
+            'Tên nhân viên',
+            'Tên NLĐ',
+            'Người lao động',
+            'Full Name'
+          ]);
+          const deptF = extractField(rawRow, fmtRow, [
+            'Phòng Ban',
+            'Bộ Phận',
+            'Đơn Vị',
+            'Department'
+          ]);
+          const netF = extractField(rawRow, fmtRow, [
+            'Lương Thực Lĩnh (Tham chiếu)',
+            'Lương thực lĩnh các tháng',
+            'Lương thực lĩnh',
+            'Thực lĩnh',
+            'Thực lãnh',
+            'Net Salary'
+          ]);
+          const paidF = extractField(rawRow, fmtRow, [
+            'Số Tiền Đã Thanh Toán',
+            'Số tiền chi lương',
+            'Số tiền chi',
+            'Số tiền thanh toán',
+            'Đã thanh toán',
+            'Tiền chi lương',
+            'Chi lương',
+            'Thanh toán',
+            'Paid Amount',
+            'Amount'
+          ]);
+          const methodF = extractField(rawRow, fmtRow, [
+            'Hình Thức Chi Trả',
+            'Hình thức thanh toán',
+            'Hình thức',
+            'Phương thức',
+            'Payment Method'
+          ]);
+          const refF = extractField(rawRow, fmtRow, [
+            'Số Chứng Từ / UNC',
+            'Số chứng từ',
+            'Số UNC',
+            'UNC',
+            'Phiếu chi',
+            'Mã giao dịch',
+            'Reference'
+          ], true);
+          const noteF = extractField(rawRow, fmtRow, [
+            'Ghi Chú',
+            'Diễn Giải',
+            'Nội Dung',
+            'Note'
+          ]);
+
+          // Bỏ qua dòng hoàn toàn trống
+          const isEmpty =
+            !codeF.formatted &&
+            !cccdF.formatted &&
+            !nameF.formatted &&
+            !paidF.formatted &&
+            !String(paidF.raw || '').trim();
+          if (isEmpty) return;
+
+          const parsedPaymentDate = parseExcelDate(payDateF.raw, payDateF.formatted, '');
+          const parsedMonth = parseExcelPayrollMonthLoose(monthF.raw, monthF.formatted);
+          const payrollMonthMissing = !parsedMonth;
+          const paidAmount = parseExcelMoneyAmount(paidF.raw, paidF.formatted);
+          const excelNetVal = netF.formatted || String(netF.raw || '').trim()
+            ? parseExcelMoneyAmount(netF.raw, netF.formatted)
+            : undefined;
+          const methodNorm = stripViAccents(normalizeExcelKey(methodF.formatted));
+          const paymentMethod: DisbursementPaymentMethod =
+            methodNorm.includes('tien mat') || methodNorm === 'tm' || methodNorm === 'cash'
+              ? 'cash'
+              : 'transfer';
+
+          const cleanCode = codeF.formatted.trim();
+          const cleanCccd = cccdF.formatted.replace(/\s+/g, '').trim();
+          const cleanName = nameF.formatted.trim();
+          const cleanDept = deptF.formatted.trim();
+
+          const matchInfo = evaluateDisbursementEmployeeMatch(
+            cleanCode,
+            cleanCccd,
+            cleanName,
+            cleanDept,
+            employees,
+            departments
+          );
+
+          results.push({
+            rowIndex: headerRowIdx + idx + 2,
+            selected: true,
+            paymentDate: parsedPaymentDate,
+            rawPaymentDate: payDateF.formatted,
+            payrollMonth: parsedMonth || defaultMonthKey,
+            rawPayrollMonth: monthF.formatted,
+            payrollMonthMissing,
+            employeeCodeFromExcel: cleanCode,
+            idCardNumberFromExcel: cleanCccd,
+            fullNameFromExcel: cleanName,
+            departmentFromExcel: cleanDept,
+            excelNetSalary: excelNetVal,
+            paidAmount,
+            paymentMethod,
+            referenceCode: refF.formatted.trim(),
+            note: noteF.formatted.trim(),
+            ...matchInfo
+          });
+        });
+
+        resolve(results);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    reader.onerror = () => reject(new Error('Không thể đọc file Excel chi lương.'));
+    reader.readAsArrayBuffer(file);
+  });
+};
+
+/**
+ * Xuất Bảng Chi Lương & Tổng Hợp Công Nợ Lương ra file Excel gồm 2 sheet.
+ */
+export const exportDisbursementsToExcel = (
+  detailRows: Array<{
+    paymentDate: string;
+    payrollMonth: string;
+    employeeCode: string;
+    idCardNumber: string;
+    fullName: string;
+    departmentName: string;
+    monthNetSalary: number;
+    paidAmount: number;
+    remainingAfterPayment: number;
+    paymentMethodLabel: string;
+    referenceCode: string;
+    note: string;
+  }>,
+  summaryRows: Array<{
+    employeeCode: string;
+    idCardNumber: string;
+    fullName: string;
+    departmentName: string;
+    monthsBreakdown: string;
+    totalNetSalary: number;
+    totalPaidAmount: number;
+    remainingAmount: number;
+    lastPaymentDate: string;
+    statusLabel: string;
+  }>,
+  periodLabel: string
+) => {
+  const wb = XLSX.utils.book_new();
+
+  const detailSheetData = detailRows.map((r, i) => ({
+    'STT': i + 1,
+    'Ngày Chi Lương': r.paymentDate,
+    'Kỳ Lương': r.payrollMonth,
+    'Mã Nhân Viên': r.employeeCode,
+    'Số CCCD': r.idCardNumber,
+    'Họ Tên Người Lao Động': r.fullName,
+    'Phòng Ban': r.departmentName,
+    'Lương Thực Lĩnh Kỳ': r.monthNetSalary,
+    'Số Tiền Đã Thanh Toán': r.paidAmount,
+    'Lương Còn Phải Thanh Toán': r.remainingAfterPayment,
+    'Hình Thức': r.paymentMethodLabel,
+    'Số Chứng Từ / UNC': r.referenceCode,
+    'Ghi Chú': r.note
+  }));
+  const wsDetail = XLSX.utils.json_to_sheet(detailSheetData);
+  setWorksheetTextColumns(wsDetail, ['Số CCCD', 'Mã Nhân Viên', 'Ngày Chi Lương', 'Kỳ Lương']);
+  XLSX.utils.book_append_sheet(wb, wsDetail, 'Chi_Tiet_Chi_Luong');
+
+  const summarySheetData = summaryRows.map((r, i) => ({
+    'STT': i + 1,
+    'Mã Nhân Viên': r.employeeCode,
+    'Số CCCD': r.idCardNumber,
+    'Họ Tên Người Lao Động': r.fullName,
+    'Phòng Ban': r.departmentName,
+    'Lương Thực Lĩnh Các Tháng': r.monthsBreakdown,
+    'Tổng Lương Thực Lĩnh': r.totalNetSalary,
+    'Tổng Đã Thanh Toán': r.totalPaidAmount,
+    'Số Tiền Còn Phải Thanh Toán': r.remainingAmount,
+    'Ngày Chi Gần Nhất': r.lastPaymentDate,
+    'Trạng Thái Công Nợ': r.statusLabel
+  }));
+  const wsSummary = XLSX.utils.json_to_sheet(summarySheetData);
+  setWorksheetTextColumns(wsSummary, ['Số CCCD', 'Mã Nhân Viên', 'Ngày Chi Gần Nhất']);
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Cong_No_Luong_NV');
+
+  XLSX.writeFile(wb, `Bang_Chi_Luong_Cong_No_${periodLabel}.xlsx`);
+};
+
 

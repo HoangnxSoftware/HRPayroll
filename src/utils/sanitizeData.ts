@@ -6,7 +6,8 @@ import {
   MealRegistration, 
   SpecialAllowance, 
   TimekeepingRecord,
-  ActivityLogEntry
+  ActivityLogEntry,
+  SalaryDisbursement
 } from '../types';
 import { EMPTY_SETTINGS } from '../data/initialData';
 import { normalizeDepartmentLevels } from './departmentHelper';
@@ -189,4 +190,24 @@ export function sanitizeActivityLogs(incoming?: any): ActivityLogEntry[] {
     return [];
   }
   return incoming.filter(l => l && typeof l === 'object' && l.id && l.timestamp);
+}
+
+/**
+ * Đảm bảo danh sách chi lương (theo dõi công nợ lương) luôn là mảng hợp lệ (không tự điền dữ liệu mẫu)
+ */
+export function sanitizeSalaryDisbursements(incoming?: any): SalaryDisbursement[] {
+  if (!Array.isArray(incoming)) {
+    return [];
+  }
+  return incoming
+    .filter(d => d && typeof d === 'object' && d.id)
+    .map(d => ({
+      ...d,
+      id: String(d.id),
+      paymentDate: String(d.paymentDate || '').trim(),
+      employeeId: String(d.employeeId || '').trim(),
+      payrollMonth: d.payrollMonth ? String(d.payrollMonth).trim() : '',
+      paidAmount: Math.max(0, Number(d.paidAmount) || 0),
+      paymentMethod: d.paymentMethod === 'cash' ? 'cash' : 'transfer'
+    }));
 }
