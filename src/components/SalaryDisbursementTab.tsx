@@ -45,6 +45,11 @@ import {
   readDisbursementExcel
 } from '../utils/excelHelper';
 import { DisbursementImportPreviewModal } from './DisbursementImportPreviewModal';
+import {
+  BulkDisbursementModal,
+  formatThousandInput,
+  parseThousandInput
+} from './BulkDisbursementModal';
 
 interface SalaryDisbursementTabProps {
   employees: Employee[];
@@ -143,6 +148,9 @@ export const SalaryDisbursementTab: React.FC<SalaryDisbursementTabProps> = ({
     note: string;
   } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Modal ghi nhận chi lương hàng loạt (liệt kê toàn bộ NLĐ)
+  const [bulkModal, setBulkModal] = useState<{ prefillEmployeeId?: string } | null>(null);
 
   // Modal xác nhận xóa
   const [deleteTarget, setDeleteTarget] = useState<SalaryDisbursement | null>(null);
@@ -491,18 +499,7 @@ export const SalaryDisbursementTab: React.FC<SalaryDisbursementTabProps> = ({
 
   const openAddModal = (prefillEmpId?: string) => {
     setFormError(null);
-    const targetEmpId = prefillEmpId || employees[0]?.id || '';
-    const remain = targetEmpId ? Math.max(0, getEmployeeRemainingDebt(targetEmpId)) : 0;
-    setFormModal({
-      mode: 'add',
-      paymentDate: new Date().toISOString().slice(0, 10),
-      payrollMonth: currentMonthKey,
-      employeeId: targetEmpId,
-      paidAmount: remain > 0 ? String(Math.round(remain)) : '',
-      paymentMethod: 'transfer',
-      referenceCode: '',
-      note: ''
-    });
+    setBulkModal({ prefillEmployeeId: prefillEmpId });
   };
 
   const openEditModal = (item: SalaryDisbursement) => {
@@ -513,7 +510,7 @@ export const SalaryDisbursementTab: React.FC<SalaryDisbursementTabProps> = ({
       paymentDate: item.paymentDate || new Date().toISOString().slice(0, 10),
       payrollMonth: item.payrollMonth || currentMonthKey,
       employeeId: item.employeeId,
-      paidAmount: String(Math.round(item.paidAmount || 0)),
+      paidAmount: formatThousandInput(Math.round(item.paidAmount || 0)),
       paymentMethod: item.paymentMethod === 'cash' ? 'cash' : 'transfer',
       referenceCode: item.referenceCode || '',
       note: item.note || ''
@@ -536,7 +533,7 @@ export const SalaryDisbursementTab: React.FC<SalaryDisbursementTabProps> = ({
       setFormError('Vui lòng chọn kỳ lương hợp lệ.');
       return;
     }
-    const amount = Number(String(formModal.paidAmount).replace(/[^\d]/g, '')) || 0;
+    const amount = parseThousandInput(formModal.paidAmount);
     if (amount <= 0) {
       setFormError('Số tiền đã thanh toán phải lớn hơn 0 đ.');
       return;
@@ -1307,8 +1304,13 @@ export const SalaryDisbursementTab: React.FC<SalaryDisbursementTabProps> = ({
                     type="text"
                     inputMode="numeric"
                     value={formModal.paidAmount}
-                    onChange={e => setFormModal({ ...formModal, paidAmount: e.target.value.replace(/[^\d]/g, '') })}
-                    placeholder="VD: 12000000"
+                    onChange={e =>
+                      setFormModal({
+                        ...formModal,
+                        paidAmount: formatThousandInput(e.target.value)
+                      })
+                    }
+                    placeholder="VD: 12.000.000"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 tabular-nums"
                     required
                   />
@@ -1421,6 +1423,33 @@ export const SalaryDisbursementTab: React.FC<SalaryDisbursementTabProps> = ({
             showBanner(
               'success',
               `Đã nhập thành công ${items.length} dòng chi lương (${formatVND(items.reduce((s, i) => s + i.paidAmount, 0))}) và tự động đồng bộ.`
+            );
+          }}
+        />
+      )}
+
+      {/* Bulk Disbursement Modal */}
+      {bulkModal && (
+        <BulkDisbursementModal
+          isOpen={true}
+          employees={scopedEmployees}
+          timekeepings={timekeepings}
+          insurances={insurances}
+          mealRegistrations={mealRegistrations}
+          specialAllowances={specialAllowances}
+          dependents={dependents}
+          salaryDisbursements={salaryDisbursements}
+          settings={settings}
+          defaultCutoffMonth={currentMonthKey}
+          prefillEmployeeId={bulkModal.prefillEmployeeId}
+          currentUsername={currentUsername}
+          onClose={() => setBulkModal(null)}
+          onConfirm={items => {
+            onBatchAddDisbursements(items);
+            setBulkModal(null);
+            showBanner(
+              'success',
+              `Đã ghi nhận chi lương hàng loạt cho ${items.length} người lao động (${formatVND(items.reduce((s, i) => s + i.paidAmount, 0))}) và tự động đồng bộ.`
             );
           }}
         />
