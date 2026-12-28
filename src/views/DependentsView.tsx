@@ -29,7 +29,8 @@ import {
   ChevronRight,
   Sparkles,
   PauseCircle,
-  ShieldAlert
+  ShieldAlert,
+  UserX
 } from 'lucide-react';
 import {
   buildDepartmentHierarchy,
@@ -341,10 +342,15 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     return dependents.filter(d => !(d.taxCodeOrId || '').trim()).length;
   }, [dependents]);
 
+  const totalResignedEmpDependents = useMemo(() => {
+    return dependents.filter(d => empMap.get(d.employeeId)?.workStatus === 'resigned').length;
+  }, [dependents, empMap]);
+
   // State lọc cảnh báo và sắp xếp Tab 1
   const [filterDuplicateDepOnly, setFilterDuplicateDepOnly] = useState(false);
   const [filterOver18Only, setFilterOver18Only] = useState(false);
   const [filterMissingIdOnly, setFilterMissingIdOnly] = useState(false);
+  const [filterResignedEmpOnly, setFilterResignedEmpOnly] = useState(false);
 
   // State chọn nhiều người phụ thuộc để xóa hàng loạt (chỉ Admin)
   const [selectedDepIds, setSelectedDepIds] = useState<Set<string>>(new Set());
@@ -389,7 +395,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     const isMissingId = !cccdClean;
     const matchMissingId = !filterMissingIdOnly || isMissingId;
 
-    return matchSearch && matchDuplicate && matchOver18 && matchMissingId;
+    const isEmpResigned = emp?.workStatus === 'resigned';
+    const matchResignedEmp = !filterResignedEmpOnly || isEmpResigned;
+
+    return matchSearch && matchDuplicate && matchOver18 && matchMissingId && matchResignedEmp;
   });
 
   const filteredDependents = useMemo(() => {
@@ -1431,10 +1440,26 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                   <AlertCircle className={`w-3.5 h-3.5 ${filterOver18Only ? 'text-white' : totalOver18Dependents > 0 ? 'text-amber-700' : 'text-slate-400'}`} />
                   <span>Cảnh báo NPT ≥ 18 tuổi {totalOver18Dependents > 0 ? `(${totalOver18Dependents})` : ''}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setFilterResignedEmpOnly(!filterResignedEmpOnly)}
+                  className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1.5 transition-colors cursor-pointer border text-xs ${
+                    filterResignedEmpOnly
+                      ? 'bg-rose-700 text-white border-rose-800 shadow-2xs'
+                      : totalResignedEmpDependents > 0
+                        ? 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
+                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                  }`}
+                  title="Lọc nhanh người phụ thuộc của người lao động đã nghỉ việc"
+                >
+                  <UserX className={`w-3.5 h-3.5 ${filterResignedEmpOnly ? 'text-white' : totalResignedEmpDependents > 0 ? 'text-rose-700' : 'text-slate-400'}`} />
+                  <span>NLĐ đã nghỉ việc {totalResignedEmpDependents > 0 ? `(${totalResignedEmpDependents})` : ''}</span>
+                </button>
               </div>
             </div>
 
-            {(filterMissingIdOnly || filterDuplicateDepOnly || filterOver18Only || searchTerm) && (
+            {(filterMissingIdOnly || filterDuplicateDepOnly || filterOver18Only || filterResignedEmpOnly || searchTerm) && (
               <div className="flex items-center justify-between p-2 bg-slate-50 rounded-lg text-[11px] text-slate-600">
                 <span>
                   Đang lọc hiển thị <strong>{filteredDependents.length}</strong> / {dependents.length} người phụ thuộc.
@@ -1445,6 +1470,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                     setFilterMissingIdOnly(false);
                     setFilterDuplicateDepOnly(false);
                     setFilterOver18Only(false);
+                    setFilterResignedEmpOnly(false);
                   }}
                   className="text-emerald-700 hover:underline font-bold cursor-pointer"
                 >
@@ -1607,6 +1633,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                       const isSelected = selectedDepIds.has(dep.id);
                       const periods = getEffectivePeriodsList(dep);
                       const effNow = getEffectiveDependentDeductionForMonth(dep, currentWorkingMonth, currentWorkingYear, settings);
+                      const isEmpResigned = emp?.workStatus === 'resigned';
 
                       return (
                         <tr
@@ -1616,7 +1643,9 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                               ? 'bg-rose-50/70 hover:bg-rose-100/70'
                               : isMissingDepId
                                 ? 'bg-rose-50/40 hover:bg-rose-50/80 border-l-4 border-l-rose-500'
-                                : 'hover:bg-slate-50/80'
+                                : isEmpResigned
+                                  ? 'bg-rose-50/35 hover:bg-rose-50/65'
+                                  : 'hover:bg-slate-50/80'
                           }`}
                         >
                           {isAdmin && (
@@ -1631,8 +1660,19 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                             </td>
                           )}
                           <td className="px-4 py-3.5">
-                            <div className="font-bold text-slate-900">{emp?.fullName || 'Không rõ'}</div>
+                            <div className={`font-bold ${isEmpResigned ? 'text-slate-600' : 'text-slate-900'}`}>
+                              {emp?.fullName || 'Không rõ'}
+                            </div>
                             <div className="font-mono text-[11px] text-emerald-700 font-semibold">{emp?.employeeCode}</div>
+                            {isEmpResigned && (
+                              <span
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[10px] mt-1 whitespace-nowrap"
+                                title={emp?.resignationDate ? `Đã nghỉ việc ngày ${emp.resignationDate}` : 'Người lao động đã nghỉ việc'}
+                              >
+                                <UserX className="w-3 h-3 text-rose-700 shrink-0" />
+                                Đã nghỉ việc{emp?.resignationDate ? ` · ${emp.resignationDate}` : ''}
+                              </span>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 font-mono">
                             <div className="font-semibold text-slate-900">{emp?.idCardNumber || '—'}</div>
@@ -2021,12 +2061,17 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                     ) : (
                       employeeAnnualProcess.map((row, idx) => {
                         const isExpanded = expandedEmpIds.has(row.employee.id);
+                        const isEmpResigned = row.employee.workStatus === 'resigned';
                         return (
                           <React.Fragment key={row.employee.id}>
                             <tr
                               onClick={() => row.depRows.length > 0 && toggleExpandEmployee(row.employee.id)}
-                              className={`hover:bg-slate-50/90 transition-colors ${row.depRows.length > 0 ? 'cursor-pointer' : ''} ${
-                                isExpanded ? 'bg-emerald-50/30' : ''
+                              className={`transition-colors ${row.depRows.length > 0 ? 'cursor-pointer' : ''} ${
+                                isExpanded
+                                  ? 'bg-emerald-50/30 hover:bg-slate-50/90'
+                                  : isEmpResigned
+                                    ? 'bg-rose-50/35 hover:bg-rose-50/65'
+                                    : 'hover:bg-slate-50/90'
                               }`}
                             >
                               <td className="p-2 text-slate-400 font-mono border-r border-slate-100">{idx + 1}</td>
@@ -2038,11 +2083,22 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                                       : <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                                   )}
                                   <div className="min-w-0">
-                                    <div className="font-bold text-slate-900 truncate">{row.employee.fullName}</div>
+                                    <div className={`font-bold truncate ${isEmpResigned ? 'text-slate-600' : 'text-slate-900'}`}>
+                                      {row.employee.fullName}
+                                    </div>
                                     <div className="text-[10px] text-slate-500 font-mono truncate">
                                       <span className="text-emerald-700 font-semibold">{row.employee.employeeCode}</span>
                                       {row.departmentName ? ` • ${row.departmentName}` : ''}
                                     </div>
+                                    {isEmpResigned && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[9px] mt-0.5 whitespace-nowrap"
+                                        title={row.employee.resignationDate ? `Đã nghỉ việc ngày ${row.employee.resignationDate}` : 'Người lao động đã nghỉ việc'}
+                                      >
+                                        <UserX className="w-2.5 h-2.5 text-rose-700 shrink-0" />
+                                        Đã nghỉ việc{row.employee.resignationDate ? ` · ${row.employee.resignationDate}` : ''}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               </td>
@@ -2202,12 +2258,29 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                     ) : (
                       filteredProcessDependents.map((row, idx) => {
                         const periods = getEffectivePeriodsList(row.dependent);
+                        const isEmpResigned = row.employee?.workStatus === 'resigned';
                         return (
-                          <tr key={row.dependent.id} className="hover:bg-slate-50/80 transition-colors">
+                          <tr
+                            key={row.dependent.id}
+                            className={`transition-colors ${
+                              isEmpResigned ? 'bg-rose-50/35 hover:bg-rose-50/65' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
                             <td className="p-2 text-slate-400 font-mono border-r border-slate-100">{idx + 1}</td>
                             <td className="p-2 text-left border-r border-slate-100">
-                              <div className="font-bold text-slate-900">{row.employee?.fullName || 'Không rõ'}</div>
+                              <div className={`font-bold ${isEmpResigned ? 'text-slate-600' : 'text-slate-900'}`}>
+                                {row.employee?.fullName || 'Không rõ'}
+                              </div>
                               <div className="font-mono text-[10px] text-emerald-700">{row.employee?.employeeCode}</div>
+                              {isEmpResigned && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[9px] mt-0.5 whitespace-nowrap"
+                                  title={row.employee?.resignationDate ? `Đã nghỉ việc ngày ${row.employee.resignationDate}` : 'Người lao động đã nghỉ việc'}
+                                >
+                                  <UserX className="w-2.5 h-2.5 text-rose-700 shrink-0" />
+                                  Đã nghỉ việc{row.employee?.resignationDate ? ` · ${row.employee.resignationDate}` : ''}
+                                </span>
+                              )}
                             </td>
                             <td className="p-2 text-left border-r border-slate-100">
                               <div className="font-bold text-slate-900">{row.dependent.fullName}</div>

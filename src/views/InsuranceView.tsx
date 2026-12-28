@@ -32,7 +32,8 @@ import {
   ArrowDown,
   ChevronUp,
   ChevronDown,
-  MoveVertical
+  MoveVertical,
+  UserX
 } from 'lucide-react';
 import {
   buildDepartmentHierarchy,
@@ -43,6 +44,7 @@ import { InsuranceRecord, Employee, SystemSettings, InsuranceSalaryHistory, Insu
 import {
   formatVND,
   isEmployeeActiveInMonth,
+  getEffectiveWorkRecordForMonth,
   getInsuranceRatesForMonth,
   getAvailableYears,
   getEffectiveInsuranceSalaryForMonth,
@@ -81,6 +83,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(() => settings.currentMonth || 1);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterDepartment, setFilterDepartment] = useState('all');
+  const [filterWorkStatus, setFilterWorkStatus] = useState<'all' | 'active' | 'resigned'>('all');
   const [annualViewMode, setAnnualViewMode] = useState<'12_months' | 'salary_12_months' | 'funds_breakdown'>('12_months');
 
   // Sắp xếp bảo hiểm xã hội
@@ -392,16 +395,31 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
     [settings.departments, filterDepartment]
   );
 
+  const isEmployeeResignedForSelectedMonth = (emp: Employee) => {
+    if (emp.workStatus === 'resigned') return true;
+    const effWork = getEffectiveWorkRecordForMonth(emp, selectedYear, selectedMonth);
+    return effWork.matchedWorkHistory && effWork.workStatus === 'resigned';
+  };
+
+  const resignedEmployeesCount = useMemo(
+    () => employees.filter(e => e.workStatus === 'resigned').length,
+    [employees]
+  );
+
   // Bộ lọc và sắp xếp danh sách nhân viên tháng
   const filteredEmployees = useMemo(() => {
     const base = employees.filter(emp => {
       const matchDep = !filterDeptIdSet || filterDeptIdSet.has(emp.departmentId);
+      const isResigned = isEmployeeResignedForSelectedMonth(emp);
+      const matchStatus =
+        filterWorkStatus === 'all' ||
+        (filterWorkStatus === 'resigned' ? isResigned : !isResigned);
       const q = searchTerm.toLowerCase().trim();
       const matchSearch = !q || 
         emp.fullName.toLowerCase().includes(q) ||
         emp.employeeCode.toLowerCase().includes(q) ||
         (emp.idCardNumber && emp.idCardNumber.toLowerCase().includes(q));
-      return matchDep && matchSearch;
+      return matchDep && matchStatus && matchSearch;
     });
 
     if (sortField === 'none') return base;
@@ -425,20 +443,24 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
       }
       return sortDirection === 'asc' ? cmp : -cmp;
     });
-  }, [employees, filterDeptIdSet, searchTerm, sortField, sortDirection, depMap, posMap]);
+  }, [employees, filterDeptIdSet, filterWorkStatus, searchTerm, sortField, sortDirection, depMap, posMap, selectedYear, selectedMonth]);
 
   // Bộ lọc báo cáo cả năm
   const filteredAnnualData = useMemo(() => {
     return annualInsuranceData.filter(d => {
       const matchDep = !filterDeptIdSet || filterDeptIdSet.has(d.employee.departmentId);
+      const isResigned = d.employee.workStatus === 'resigned';
+      const matchStatus =
+        filterWorkStatus === 'all' ||
+        (filterWorkStatus === 'resigned' ? isResigned : !isResigned);
       const q = searchTerm.toLowerCase().trim();
       const matchSearch = !q || 
         d.employee.fullName.toLowerCase().includes(q) ||
         d.employee.employeeCode.toLowerCase().includes(q) ||
         (d.employee.idCardNumber && d.employee.idCardNumber.toLowerCase().includes(q));
-      return matchDep && matchSearch;
+      return matchDep && matchStatus && matchSearch;
     });
-  }, [annualInsuranceData, filterDeptIdSet, searchTerm]);
+  }, [annualInsuranceData, filterDeptIdSet, filterWorkStatus, searchTerm]);
 
   // Các giai đoạn áp dụng tỷ lệ đóng có hiệu lực trong năm được chọn
   const applicablePeriodsForYear = useMemo(() => {
@@ -890,6 +912,9 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
               </div>
               <span className="text-emerald-600 font-medium mt-0.5 block">
                 {Math.round((participatingCount / (employees.length || 1)) * 100)}% quân số
+                {resignedEmployeesCount > 0 && (
+                  <span className="text-rose-700 font-semibold"> • {resignedEmployeesCount} đã nghỉ việc</span>
+                )}
               </span>
             </div>
 
@@ -1034,6 +1059,20 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                   ))}
                 </select>
               </div>
+
+              <select
+                value={filterWorkStatus}
+                onChange={e => setFilterWorkStatus(e.target.value as 'all' | 'active' | 'resigned')}
+                className={`px-3 py-1.5 border rounded-lg text-xs font-semibold cursor-pointer ${
+                  filterWorkStatus === 'resigned'
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                <option value="all">Tất cả trạng thái NLĐ</option>
+                <option value="active">Đang làm việc</option>
+                <option value="resigned">Đã nghỉ việc ({resignedEmployeesCount})</option>
+              </select>
             </div>
           </div>
 
@@ -1220,9 +1259,15 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
 
                       const hasCustomRates = ins.customSocialRate !== undefined || ins.customHealthRate !== undefined || ins.customUnempRate !== undefined;
                       const historyCount = ins.history?.length || 0;
+                      const isResigned = isEmployeeResignedForSelectedMonth(emp);
 
                       return (
-                        <tr key={emp.id} className="hover:bg-slate-50/80 transition-colors">
+                        <tr
+                          key={emp.id}
+                          className={`transition-colors ${
+                            isResigned ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/80'
+                          }`}
+                        >
                           {/* Thay đổi vị trí / Thứ tự */}
                           <td className="px-2 py-3 text-center">
                             <div className="flex items-center justify-center gap-1">
@@ -1267,12 +1312,23 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                             )}
                           </td>
                           <td className="px-4 py-3 font-bold text-slate-800">
-                            <div>{emp.fullName}</div>
-                            {hasCustomRates && !isEditing && (
-                              <span className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded font-medium">
-                                Tỷ lệ riêng ({currentEmpRate.toFixed(1)}%)
-                              </span>
-                            )}
+                            <div className={isResigned ? 'text-slate-600' : ''}>{emp.fullName}</div>
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              {isResigned && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[10px] whitespace-nowrap"
+                                  title={emp.resignationDate ? `Đã nghỉ việc ngày ${emp.resignationDate}` : 'Người lao động đã nghỉ việc'}
+                                >
+                                  <UserX className="w-3 h-3 text-rose-700 shrink-0" />
+                                  Đã nghỉ việc{emp.resignationDate ? ` · ${emp.resignationDate}` : ''}
+                                </span>
+                              )}
+                              {hasCustomRates && !isEditing && (
+                                <span className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded font-medium">
+                                  Tỷ lệ riêng ({currentEmpRate.toFixed(1)}%)
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-slate-600">
                             <div className="font-medium text-slate-800">{depMap.get(emp.departmentId) || '—'}</div>
@@ -1642,6 +1698,20 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                 </select>
               </div>
 
+              <select
+                value={filterWorkStatus}
+                onChange={e => setFilterWorkStatus(e.target.value as 'all' | 'active' | 'resigned')}
+                className={`px-3 py-1.5 border rounded-xl text-xs font-semibold cursor-pointer ${
+                  filterWorkStatus === 'resigned'
+                    ? 'bg-rose-50 border-rose-300 text-rose-800'
+                    : 'bg-slate-50 border-slate-300 text-slate-700'
+                }`}
+              >
+                <option value="all">Tất cả trạng thái NLĐ</option>
+                <option value="active">Đang làm việc</option>
+                <option value="resigned">Đã nghỉ việc ({resignedEmployeesCount})</option>
+              </select>
+
               {/* Search input */}
               <div className="relative min-w-[200px]">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1758,9 +1828,15 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                       filteredAnnualData.map((row, idx) => {
                         const isDuplicateCccd = row.employee.idCardNumber ? duplicateIdCards.has(row.employee.idCardNumber.trim()) : false;
                         const avgMonthlySalary = row.activeMonthsCount > 0 ? Math.round(row.totalInsuranceSalaryYear / row.activeMonthsCount) : 0;
+                        const isResigned = row.employee.workStatus === 'resigned';
 
                         return (
-                          <tr key={row.employee.id} className="hover:bg-slate-50/80 transition-colors">
+                          <tr
+                            key={row.employee.id}
+                            className={`transition-colors ${
+                              isResigned ? 'bg-rose-50/35 hover:bg-rose-50/65' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
                             <td className="p-2 text-center text-slate-400 font-mono">{idx + 1}</td>
                             <td className="p-2 font-mono font-bold text-slate-900 text-left border-r border-slate-100">{row.employee.employeeCode}</td>
                             <td className="p-2 font-mono text-center border-r border-slate-100">
@@ -1775,7 +1851,18 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                                 </span>
                               )}
                             </td>
-                            <td className="p-2 text-left font-bold text-slate-900 border-r border-slate-100">{row.employee.fullName}</td>
+                            <td className="p-2 text-left font-bold text-slate-900 border-r border-slate-100">
+                              <div className={isResigned ? 'text-slate-600' : ''}>{row.employee.fullName}</div>
+                              {isResigned && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[9px] mt-0.5 whitespace-nowrap"
+                                  title={row.employee.resignationDate ? `Đã nghỉ việc ngày ${row.employee.resignationDate}` : 'Người lao động đã nghỉ việc'}
+                                >
+                                  <UserX className="w-2.5 h-2.5 text-rose-700 shrink-0" />
+                                  Đã nghỉ việc{row.employee.resignationDate ? ` · ${row.employee.resignationDate}` : ''}
+                                </span>
+                              )}
+                            </td>
                             <td className="p-2 text-left text-slate-600 border-r border-slate-100">{row.departmentName}</td>
 
                             {/* 12 Months: Contribution vs Insurance Salary Base */}
@@ -1899,9 +1986,15 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                     ) : (
                       filteredAnnualData.map((row, idx) => {
                         const isDuplicateCccd = row.employee.idCardNumber ? duplicateIdCards.has(row.employee.idCardNumber.trim()) : false;
+                        const isResigned = row.employee.workStatus === 'resigned';
 
                         return (
-                          <tr key={row.employee.id} className="hover:bg-slate-50/80 transition-colors">
+                          <tr
+                            key={row.employee.id}
+                            className={`transition-colors ${
+                              isResigned ? 'bg-rose-50/35 hover:bg-rose-50/65' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
                             <td className="p-2 text-center text-slate-400 font-mono">{idx + 1}</td>
                             <td className="p-2 font-mono font-bold text-slate-900 text-left border-r border-slate-100">{row.employee.employeeCode}</td>
                             <td className="p-2 font-mono text-center border-r border-slate-100">
@@ -1916,7 +2009,18 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                                 </span>
                               )}
                             </td>
-                            <td className="p-2 text-left font-bold text-slate-900 border-r border-slate-100">{row.employee.fullName}</td>
+                            <td className="p-2 text-left font-bold text-slate-900 border-r border-slate-100">
+                              <div className={isResigned ? 'text-slate-600' : ''}>{row.employee.fullName}</div>
+                              {isResigned && (
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[9px] mt-0.5 whitespace-nowrap"
+                                  title={row.employee.resignationDate ? `Đã nghỉ việc ngày ${row.employee.resignationDate}` : 'Người lao động đã nghỉ việc'}
+                                >
+                                  <UserX className="w-2.5 h-2.5 text-rose-700 shrink-0" />
+                                  Đã nghỉ việc{row.employee.resignationDate ? ` · ${row.employee.resignationDate}` : ''}
+                                </span>
+                              )}
+                            </td>
                             <td className="p-2 text-left text-slate-600 border-r border-slate-100">{row.departmentName}</td>
                             <td className="p-2 font-mono text-center border-r border-slate-100">{row.activeMonthsCount}</td>
                             <td className="p-2 font-mono text-right font-semibold bg-slate-50 border-r border-slate-100">
