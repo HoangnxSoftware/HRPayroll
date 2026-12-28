@@ -93,13 +93,23 @@ import {
 import { fetchSpreadsheetLegalInfo, checkLegalInfoMismatch, SpreadsheetLegalInfo } from '../services/googleSheetsService';
 
 
+type SettingsTabId = 'general' | 'payroll_rules' | 'insurance_rules' | 'departments' | 'positions' | 'holidays';
+
 interface SettingsViewProps {
   settings: SystemSettings;
   onUpdateSettings: (newSettings: SystemSettings) => void;
   syncState?: GoogleSyncState;
+  initialTab?: SettingsTabId | null;
+  onInitialTabConsumed?: () => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSettings, syncState }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  settings,
+  onUpdateSettings,
+  syncState,
+  initialTab,
+  onInitialTabConsumed
+}) => {
   const { canEditSettings } = useAuthRole();
   const [formData, setFormData] = useState<SystemSettings>(settings);
 
@@ -109,7 +119,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
   }, [settings]);
 
   const [saveSuccess, setSaveSuccess] = useState(false);
-  const [activeTab, setActiveTab] = useState<'general' | 'payroll_rules' | 'insurance_rules' | 'departments' | 'positions' | 'holidays'>('general');
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(() => initialTab || 'general');
+
+  React.useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+      onInitialTabConsumed?.();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [initialTab, onInitialTabConsumed]);
   const [standardConfigYear, setStandardConfigYear] = useState<number>(settings.currentYear || 2026);
 
   // Thông tin pháp nhân Google Sheets & Kiểm tra sai lệch

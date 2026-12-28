@@ -85,6 +85,7 @@ function PayrollAppContent() {
     syncOfficialUsersFromSheet
   } = useAuthRole();
   const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [settingsTargetTab, setSettingsTargetTab] = useState<'general' | 'payroll_rules' | 'insurance_rules' | 'departments' | 'positions' | 'holidays' | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
@@ -2164,6 +2165,10 @@ function PayrollAppContent() {
               onUpdateInsurance={handleUpdateInsurance}
               onUpdateSettings={handleUpdateSettings}
               onReorderEmployees={setEmployees}
+              onNavigateToInsuranceSettings={() => {
+                setSettingsTargetTab('insurance_rules');
+                setActiveTab('settings');
+              }}
             />
           )}
 
@@ -2226,6 +2231,8 @@ function PayrollAppContent() {
               settings={settings}
               onUpdateSettings={handleUpdateSettings}
               syncState={syncState}
+              initialTab={settingsTargetTab}
+              onInitialTabConsumed={() => setSettingsTargetTab(null)}
             />
           )}
         </main>

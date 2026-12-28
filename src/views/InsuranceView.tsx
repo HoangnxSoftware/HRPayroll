@@ -67,6 +67,7 @@ interface InsuranceViewProps {
   onUpdateInsurance: (updated: InsuranceRecord) => void;
   onUpdateSettings?: (newSettings: SystemSettings) => void;
   onReorderEmployees?: (newEmployees: Employee[]) => void;
+  onNavigateToInsuranceSettings?: () => void;
 }
 
 export const InsuranceView: React.FC<InsuranceViewProps> = ({
@@ -75,7 +76,8 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   settings,
   onUpdateInsurance,
   onUpdateSettings,
-  onReorderEmployees
+  onReorderEmployees,
+  onNavigateToInsuranceSettings
 }) => {
   const { canEditEmployees, canExportData, canEditSettings } = useAuthRole();
   const [activeTab, setActiveTab] = useState<'monthly' | 'annual'>('monthly');
@@ -721,6 +723,10 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   };
 
   const handleOpenRateModal = () => {
+    if (onNavigateToInsuranceSettings) {
+      onNavigateToInsuranceSettings();
+      return;
+    }
     setRateForm({
       socialInsRateEmployee: settings.socialInsRateEmployee,
       healthInsRateEmployee: settings.healthInsRateEmployee,
@@ -860,11 +866,11 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5 flex-wrap">
-              {canEditSettings && onUpdateSettings && (
+              {canEditSettings && (onNavigateToInsuranceSettings || onUpdateSettings) && (
                 <button
                   onClick={handleOpenRateModal}
                   className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
-                  title="Chỉnh sửa tỷ lệ trích đóng BHXH, BHYT, BHTN, KPCĐ của toàn công ty"
+                  title="Đi tới thẻ 3. Cơ sở tính BHXH trong Cài đặt hệ thống"
                 >
                   <SlidersHorizontal className="w-4 h-4 text-emerald-600" />
                   <span>Chỉnh Sửa Tỷ Lệ Đóng BHXH</span>
@@ -967,10 +973,11 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
               </div>
             </div>
 
-            {canEditSettings && onUpdateSettings && (
+            {canEditSettings && (onNavigateToInsuranceSettings || onUpdateSettings) && (
               <button
                 onClick={handleOpenRateModal}
                 className="shrink-0 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold text-xs transition-colors cursor-pointer"
+                title="Đi tới thẻ 3. Cơ sở tính BHXH trong Cài đặt hệ thống"
               >
                 Thay đổi tỷ lệ
               </button>
