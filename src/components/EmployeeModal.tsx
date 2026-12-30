@@ -62,6 +62,7 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
     if (employeeToEdit) {
       setFormData({
         ...employeeToEdit,
+        fullName: (employeeToEdit.fullName || '').toLocaleUpperCase('vi-VN'),
         gender: employeeToEdit.gender || 'Nam',
         nationality: employeeToEdit.nationality || 'Việt Nam',
         hourlyRate: employeeToEdit.hourlyRate || (employeeToEdit.salaryBasis === 'hourly' ? 50000 : 0)
@@ -148,7 +149,7 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
     const newEmp: Employee = {
       id: formData.id || `emp-${Date.now()}`,
       employeeCode: finalCode,
-      fullName: formData.fullName || '',
+      fullName: (formData.fullName || '').trim().toLocaleUpperCase('vi-VN'),
       gender: formData.gender || 'Nam',
       nationality: (formData.nationality || '').trim() || 'Việt Nam',
       idCardNumber: formData.idCardNumber || '',
@@ -221,10 +222,10 @@ export const EmployeeModal: React.FC<EmployeeModalProps> = ({
                 <input
                   type="text"
                   required
-                  placeholder="Ví dụ: Nguyễn Văn A"
+                  placeholder="Ví dụ: NGUYỄN VĂN A"
                   value={formData.fullName}
-                  onChange={e => setFormData({ ...formData, fullName: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                  onChange={e => setFormData({ ...formData, fullName: e.target.value.toLocaleUpperCase('vi-VN') })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg uppercase focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 />
               </div>
 

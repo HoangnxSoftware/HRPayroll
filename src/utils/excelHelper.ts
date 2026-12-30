@@ -347,7 +347,7 @@ export const exportEmployeesToExcel = (
 
   const data = employees.map(emp => ({
     'Mã Nhân Viên': emp.employeeCode,
-    'Họ và Tên': emp.fullName,
+    'Họ và Tên': (emp.fullName || '').toLocaleUpperCase('vi-VN'),
     'Giới Tính': emp.gender || 'Nam',
     'Quốc Tịch': emp.nationality || 'Việt Nam',
     'Số CCCD': emp.idCardNumber,
@@ -586,7 +586,7 @@ export const readEmployeeExcel = async (
             selected: true,
             data: {
               employeeCode: empCode,
-              fullName: fullNameField.formatted,
+              fullName: fullNameField.formatted.trim().toLocaleUpperCase('vi-VN'),
               gender: genderRes.value,
               nationality: nationalityField.formatted || 'Việt Nam',
               idCardNumber: cleanCccd,

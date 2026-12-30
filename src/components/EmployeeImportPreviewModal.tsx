@@ -203,7 +203,7 @@ export const EmployeeImportPreviewModal: React.FC<EmployeeImportPreviewModalProp
     const payload = selectedList.map(v => ({
       ...v.row.data,
       idCardNumber: (v.row.data.idCardNumber || '').trim(),
-      fullName: (v.row.data.fullName || '').trim()
+      fullName: (v.row.data.fullName || '').trim().toLocaleUpperCase('vi-VN')
     }));
     onConfirmImport(payload);
   };
@@ -434,9 +434,9 @@ export const EmployeeImportPreviewModal: React.FC<EmployeeImportPreviewModalProp
                         <input
                           type="text"
                           value={row.data.fullName || ''}
-                          placeholder="Nhập Họ và Tên..."
-                          onChange={e => updateRowField(index, 'fullName', e.target.value)}
-                          className={`w-full px-2 py-1.5 border rounded-lg bg-white font-semibold focus:ring-2 focus:outline-none ${
+                          placeholder="NHẬP HỌ VÀ TÊN..."
+                          onChange={e => updateRowField(index, 'fullName', e.target.value.toLocaleUpperCase('vi-VN'))}
+                          className={`w-full px-2 py-1.5 border rounded-lg bg-white font-semibold uppercase focus:ring-2 focus:outline-none ${
                             missingName
                               ? 'border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                               : 'border-slate-300 text-slate-900 focus:ring-emerald-500'

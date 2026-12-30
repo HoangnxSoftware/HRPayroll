@@ -129,7 +129,12 @@ export function sanitizeEmployees(incoming?: any): Employee[] {
   if (!Array.isArray(incoming)) {
     return [];
   }
-  return incoming.filter(e => e && typeof e === 'object' && e.id && e.fullName);
+  return incoming
+    .filter(e => e && typeof e === 'object' && e.id && e.fullName)
+    .map(e => ({
+      ...e,
+      fullName: typeof e.fullName === 'string' ? e.fullName.toLocaleUpperCase('vi-VN') : ''
+    }));
 }
 
 /**
