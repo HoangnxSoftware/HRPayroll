@@ -139,7 +139,12 @@ export function sanitizeDependents(incoming?: any): Dependent[] {
   if (!Array.isArray(incoming)) {
     return [];
   }
-  return incoming.filter(d => d && typeof d === 'object' && d.id);
+  return incoming
+    .filter(d => d && typeof d === 'object' && d.id)
+    .map(d => ({
+      ...d,
+      fullName: typeof d.fullName === 'string' ? d.fullName.toLocaleUpperCase('vi-VN') : ''
+    }));
 }
 
 /**

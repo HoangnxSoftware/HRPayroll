@@ -740,6 +740,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     setIsEmpSearchOpen(false);
     setFormData({
       ...dep,
+      fullName: (dep.fullName || '').toLocaleUpperCase('vi-VN'),
       deductionAmount: dep.deductionAmount || defaultDeduction
     });
     setIsModalOpen(true);
@@ -793,7 +794,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
     const item: Dependent = {
       id: formData.id || `dep-${Date.now()}`,
       employeeId: formData.employeeId,
-      fullName: formData.fullName.trim(),
+      fullName: formData.fullName.trim().toLocaleUpperCase('vi-VN'),
       taxCodeOrId: formData.taxCodeOrId || '',
       relationship: (formData.relationship as RelationshipType) || 'Con đẻ/Con nuôi',
       birthDate: formData.birthDate || '2018-01-01',
@@ -830,7 +831,7 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
         'Mã Nhân Viên': emp?.employeeCode || '',
         'Số CCCD NLĐ': emp?.idCardNumber || '',
         'Họ Tên Nhân Viên': emp?.fullName || '',
-        'Họ Tên Người Phụ Thuộc': d.fullName,
+        'Họ Tên Người Phụ Thuộc': (d.fullName || '').toLocaleUpperCase('vi-VN'),
         'CCCD / Mã Định Danh / MST NPT': d.taxCodeOrId,
         'Mối Quan Hệ': d.relationship,
         'Ngày Sinh': d.birthDate,
@@ -3192,10 +3193,10 @@ export const DependentsView: React.FC<DependentsViewProps> = ({
                 <input
                   type="text"
                   required
-                  placeholder="Ví dụ: Nguyễn Minh Khang"
+                  placeholder="Ví dụ: NGUYỄN MINH KHANG"
                   value={formData.fullName}
-                  onChange={e => setFormData({ ...formData, fullName: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  onChange={e => setFormData({ ...formData, fullName: e.target.value.toLocaleUpperCase('vi-VN') })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg uppercase"
                 />
               </div>
 

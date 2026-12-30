@@ -1206,7 +1206,7 @@ export const readDependentExcel = async (
             employeeNameFromExcel: empNameClean,
             employeeId: matchedByCccd?.id || '',
             employeeMatchedByCccd: Boolean(matchedByCccd),
-            fullName: depNameField.formatted.trim(),
+            fullName: depNameField.formatted.trim().toLocaleUpperCase('vi-VN'),
             taxCodeOrId: cleanDepId,
             relationship: relRes.value,
             relationshipMatched: relRes.matched,

@@ -232,7 +232,7 @@ export const DependentImportPreviewModal: React.FC<DependentImportPreviewModalPr
       return {
         id: depId,
         employeeId: r.employeeId,
-        fullName: r.fullName.trim(),
+        fullName: r.fullName.trim().toLocaleUpperCase('vi-VN'),
         taxCodeOrId: r.taxCodeOrId.trim(),
         relationship: r.relationship,
         birthDate: r.birthDate || '2018-01-01',
@@ -517,9 +517,9 @@ export const DependentImportPreviewModal: React.FC<DependentImportPreviewModalPr
                         <input
                           type="text"
                           value={row.fullName}
-                          placeholder="Nhập họ tên NPT..."
-                          onChange={e => updateRowField(index, 'fullName', e.target.value)}
-                          className={`w-full px-2 py-1.5 border rounded-lg bg-white font-semibold focus:ring-2 focus:outline-none ${
+                          placeholder="NHẬP HỌ TÊN NPT..."
+                          onChange={e => updateRowField(index, 'fullName', e.target.value.toLocaleUpperCase('vi-VN'))}
+                          className={`w-full px-2 py-1.5 border rounded-lg bg-white font-semibold uppercase focus:ring-2 focus:outline-none ${
                             missingDepName
                               ? 'border-2 border-rose-500 bg-rose-50 text-rose-900 focus:ring-rose-500'
                               : 'border-slate-300 text-slate-900 focus:ring-emerald-500'
