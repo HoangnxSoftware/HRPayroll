@@ -59,12 +59,14 @@ import { PrintInsuranceModal } from '../components/PrintInsuranceModal';
 import { PrintAnnualInsuranceModal, AnnualEmployeeInsuranceData } from '../components/PrintAnnualInsuranceModal';
 import { exportAnnualInsuranceToExcel } from '../utils/excelHelper';
 import { PeriodOverlapAlert } from '../components/PeriodOverlapAlert';
+import { BulkInsuranceModal } from '../components/BulkInsuranceModal';
 
 interface InsuranceViewProps {
   insurances: InsuranceRecord[];
   employees: Employee[];
   settings: SystemSettings;
   onUpdateInsurance: (updated: InsuranceRecord) => void;
+  onBatchUpdateInsurances?: (updatedList: InsuranceRecord[], summaryDetail?: string) => void;
   onUpdateSettings?: (newSettings: SystemSettings) => void;
   onReorderEmployees?: (newEmployees: Employee[]) => void;
   onNavigateToInsuranceSettings?: () => void;
@@ -75,6 +77,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   employees,
   settings,
   onUpdateInsurance,
+  onBatchUpdateInsurances,
   onUpdateSettings,
   onReorderEmployees,
   onNavigateToInsuranceSettings
@@ -87,6 +90,9 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
   const [filterDepartment, setFilterDepartment] = useState('all');
   const [filterWorkStatus, setFilterWorkStatus] = useState<'all' | 'active' | 'resigned'>('all');
   const [annualViewMode, setAnnualViewMode] = useState<'12_months' | 'salary_12_months' | 'funds_breakdown'>('12_months');
+  const [selectedEmpIds, setSelectedEmpIds] = useState<Set<string>>(new Set());
+  const [isBulkInsuranceOpen, setIsBulkInsuranceOpen] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
 
   // Sắp xếp bảo hiểm xã hội
   type InsuranceSortField = 'none' | 'employeeCode' | 'idCardNumber' | 'fullName' | 'department' | 'position';
@@ -866,6 +872,18 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             </div>
 
             <div className="flex items-center gap-2.5 flex-wrap">
+              {canEditEmployees && (
+                <button
+                  type="button"
+                  onClick={() => setIsBulkInsuranceOpen(true)}
+                  className="flex items-center gap-1.5 px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white font-semibold text-xs rounded-xl transition-colors cursor-pointer"
+                  title="Chọn người lao động để thiết lập trạng thái tham gia và tạo quá trình đóng BHXH hàng loạt"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Thiết Lập BHXH Hàng Loạt</span>
+                </button>
+              )}
+
               {canEditSettings && (onNavigateToInsuranceSettings || onUpdateSettings) && (
                 <button
                   onClick={handleOpenRateModal}
@@ -1129,12 +1147,81 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             />
           )}
 
+          {bulkNotice && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-3 text-xs text-emerald-900 font-semibold">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>{bulkNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkNotice(null)}
+                className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Batch action bar when employees are selected */}
+          {canEditEmployees && selectedEmpIds.size > 0 && (
+            <div className="p-3 bg-purple-50 border border-purple-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-purple-950">
+              <div className="flex items-center gap-2 font-bold">
+                <CheckCircle2 className="w-4 h-4 text-purple-600 shrink-0" />
+                <span>
+                  Đã chọn <strong>{selectedEmpIds.size}</strong> người lao động
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkInsuranceOpen(true)}
+                  className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-lg transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Thiết Lập Trạng Thái & Quá Trình BHXH ({selectedEmpIds.size})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedEmpIds(new Set())}
+                  className="px-2.5 py-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer font-medium"
+                >
+                  Bỏ chọn
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Insurance Table */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
                 <thead className="bg-slate-50 text-slate-600 uppercase font-semibold border-b border-slate-200">
                   <tr>
+                    {canEditEmployees && (
+                      <th className="w-10 px-3 py-3 text-center">
+                        <input
+                          type="checkbox"
+                          checked={
+                            filteredEmployees.length > 0 &&
+                            filteredEmployees.every(e => selectedEmpIds.has(e.id))
+                          }
+                          onChange={() => {
+                            const allSel =
+                              filteredEmployees.length > 0 &&
+                              filteredEmployees.every(e => selectedEmpIds.has(e.id));
+                            setSelectedEmpIds(prev => {
+                              const next = new Set(prev);
+                              if (allSel) filteredEmployees.forEach(e => next.delete(e.id));
+                              else filteredEmployees.forEach(e => next.add(e.id));
+                              return next;
+                            });
+                          }}
+                          className="rounded border-slate-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
+                          title="Chọn / bỏ chọn toàn bộ danh sách đang hiển thị"
+                        />
+                      </th>
+                    )}
                     <th className="w-16 px-2 py-3 text-center">
                       <div className="flex items-center justify-center gap-1">
                         <MoveVertical className="w-3.5 h-3.5 text-slate-400" />
@@ -1222,7 +1309,7 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredEmployees.length === 0 ? (
                     <tr>
-                      <td colSpan={14} className="px-4 py-8 text-center text-slate-400">
+                      <td colSpan={canEditEmployees ? 15 : 14} className="px-4 py-8 text-center text-slate-400">
                         Không tìm thấy nhân viên nào phù hợp bộ lọc.
                       </td>
                     </tr>
@@ -1272,9 +1359,30 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
                         <tr
                           key={emp.id}
                           className={`transition-colors ${
-                            isResigned ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/80'
+                            selectedEmpIds.has(emp.id)
+                              ? 'bg-purple-50/45 hover:bg-purple-50/75'
+                              : isResigned
+                              ? 'bg-rose-50/40 hover:bg-rose-50/70'
+                              : 'hover:bg-slate-50/80'
                           }`}
                         >
+                          {canEditEmployees && (
+                            <td className="px-3 py-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={selectedEmpIds.has(emp.id)}
+                                onChange={() => {
+                                  setSelectedEmpIds(prev => {
+                                    const next = new Set(prev);
+                                    if (next.has(emp.id)) next.delete(emp.id);
+                                    else next.add(emp.id);
+                                    return next;
+                                  });
+                                }}
+                                className="rounded border-slate-300 text-purple-600 focus:ring-purple-500 cursor-pointer"
+                              />
+                            </td>
+                          )}
                           {/* Thay đổi vị trí / Thứ tự */}
                           <td className="px-2 py-3 text-center">
                             <div className="flex items-center justify-center gap-1">
@@ -2810,6 +2918,31 @@ export const InsuranceView: React.FC<InsuranceViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal Thiết Lập Trạng Thái & Tạo Quá Trình BHXH Hàng Loạt */}
+      {isBulkInsuranceOpen && (
+        <BulkInsuranceModal
+          isOpen={true}
+          employees={employees}
+          insurances={insurances}
+          departments={settings.departments}
+          initialSelectedIds={Array.from(selectedEmpIds)}
+          defaultMonthKey={`${selectedYear}-${String(selectedMonth).padStart(2, '0')}`}
+          onClose={() => setIsBulkInsuranceOpen(false)}
+          onConfirm={(updatedRecords, summaryDetail) => {
+            if (onBatchUpdateInsurances) {
+              onBatchUpdateInsurances(updatedRecords, summaryDetail);
+            } else {
+              updatedRecords.forEach(rec => onUpdateInsurance(rec));
+            }
+            setIsBulkInsuranceOpen(false);
+            setSelectedEmpIds(new Set());
+            const msg = `Đã áp dụng thiết lập BHXH hàng loạt: ${summaryDetail}.`;
+            setBulkNotice(msg);
+            window.setTimeout(() => setBulkNotice(prev => (prev === msg ? null : prev)), 6000);
+          }}
+        />
       )}
     </div>
   );

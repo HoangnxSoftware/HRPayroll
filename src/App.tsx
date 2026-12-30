@@ -1038,6 +1038,18 @@ function PayrollAppContent() {
     );
   };
 
+  const handleBatchUpdateEmployees = (updatedList: Employee[], summaryDetail?: string) => {
+    if (!updatedList || updatedList.length === 0) return;
+    const mapById = new Map(updatedList.map(e => [e.id, e]));
+    setEmployees(prev => prev.map(emp => mapById.get(emp.id) || emp));
+    logActivity(
+      'Người lao động',
+      'Cập nhật hàng loạt',
+      `Tạo/cập nhật quá trình làm việc hàng loạt cho ${updatedList.length} người lao động`,
+      summaryDetail
+    );
+  };
+
   const handleDeleteEmployee = (id: string) => {
     const emp = employees.find(e => e.id === id);
     const empName = emp ? `${emp.fullName} (${emp.employeeCode})` : 'nhân viên này';
@@ -1172,6 +1184,25 @@ function PayrollAppContent() {
       'Cập nhật',
       `Cập nhật hồ sơ BHXH của ${emp ? `${emp.fullName} (${emp.employeeCode})` : ins.employeeId}`,
       `Lương đóng BHXH: ${(ins.insuranceSalary || 0).toLocaleString('vi-VN')} đ`
+    );
+  };
+
+  const handleBatchUpdateInsurances = (updatedList: InsuranceRecord[], summaryDetail?: string) => {
+    if (!updatedList || updatedList.length === 0) return;
+    setInsurances(prev => {
+      const next = [...prev];
+      updatedList.forEach(ins => {
+        const idx = next.findIndex(i => i.id === ins.id || (Boolean(ins.employeeId) && i.employeeId === ins.employeeId));
+        if (idx >= 0) next[idx] = ins;
+        else next.push(ins);
+      });
+      return next;
+    });
+    logActivity(
+      'Bảo hiểm xã hội',
+      'Cập nhật hàng loạt',
+      `Thiết lập trạng thái / quá trình tham gia BHXH hàng loạt cho ${updatedList.length} người lao động`,
+      summaryDetail
     );
   };
 
@@ -2152,6 +2183,7 @@ function PayrollAppContent() {
               onImportEmployees={handleImportEmployees}
               onUpdateEmployeeSalary={handleUpdateEmployeeSalary}
               onUpdateEmployee={handleSaveEmployee}
+              onBatchUpdateEmployees={handleBatchUpdateEmployees}
               onUpdateSettings={handleUpdateSettings}
               onReorderEmployees={setEmployees}
             />
@@ -2163,6 +2195,7 @@ function PayrollAppContent() {
               employees={employees}
               settings={settings}
               onUpdateInsurance={handleUpdateInsurance}
+              onBatchUpdateInsurances={handleBatchUpdateInsurances}
               onUpdateSettings={handleUpdateSettings}
               onReorderEmployees={setEmployees}
               onNavigateToInsuranceSettings={() => {

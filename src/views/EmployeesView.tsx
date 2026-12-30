@@ -50,6 +50,7 @@ import { PrintEmployeesModal } from '../components/PrintEmployeesModal';
 import { PrintBatchContractsModal, DocumentType } from '../components/PrintBatchContractsModal';
 import { EmployeeImportPreviewModal } from '../components/EmployeeImportPreviewModal';
 import { PeriodOverlapAlert } from '../components/PeriodOverlapAlert';
+import { BulkWorkHistoryModal } from '../components/BulkWorkHistoryModal';
 
 interface EmployeesViewProps {
   employees: Employee[];
@@ -64,6 +65,7 @@ interface EmployeesViewProps {
   onImportEmployees: (newEmployees: Partial<Employee>[]) => void;
   onUpdateEmployeeSalary?: (employeeId: string, newSalary: number) => void;
   onUpdateEmployee?: (employee: Employee) => void;
+  onBatchUpdateEmployees?: (employees: Employee[], summaryDetail?: string) => void;
   onUpdateSettings?: (newSettings: SystemSettings) => void;
   onReorderEmployees?: (newEmployees: Employee[]) => void;
 }
@@ -81,6 +83,7 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   onImportEmployees,
   onUpdateEmployeeSalary,
   onUpdateEmployee,
+  onBatchUpdateEmployees,
   onUpdateSettings,
   onReorderEmployees
 }) => {
@@ -112,6 +115,8 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
   const [batchModalSelectedIds, setBatchModalSelectedIds] = useState<string[]>([]);
   const [batchModalInitialDocType, setBatchModalInitialDocType] = useState<DocumentType>('contract');
   const [selectedEmpIds, setSelectedEmpIds] = useState<Set<string>>(new Set());
+  const [isBulkWorkHistoryOpen, setIsBulkWorkHistoryOpen] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const [periodContractOverride, setPeriodContractOverride] = useState<{
     item: WorkHistoryItem;
     matchedInsSalary: number;
@@ -1000,6 +1005,22 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
         </div>
       )}
 
+      {bulkNotice && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center justify-between gap-3 text-xs text-emerald-900 font-semibold">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{bulkNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBulkNotice(null)}
+            className="text-emerald-700 hover:text-emerald-900 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Thanh tác vụ chọn hàng loạt (Batch Action Bar) */}
       {selectedEmpIds.size > 0 && (
         <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl flex flex-wrap items-center justify-between gap-3 text-xs text-emerald-950 shadow-xs animate-in fade-in">
@@ -1011,6 +1032,17 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {canEditEmployees && (onBatchUpdateEmployees || onUpdateEmployee) && (
+              <button
+                type="button"
+                onClick={() => setIsBulkWorkHistoryOpen(true)}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
+                title="Tạo giai đoạn quá trình làm việc hàng loạt cho các người lao động đang chọn"
+              >
+                <History className="w-3.5 h-3.5" />
+                <span>Tạo Quá Trình Làm Việc ({selectedEmpIds.size})</span>
+              </button>
+            )}
             <button
               onClick={() => handleOpenBatchPrint(Array.from(selectedEmpIds), 'contract')}
               className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg shadow-2xs transition-colors cursor-pointer flex items-center gap-1.5"
@@ -2194,6 +2226,34 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
         onClose={() => setImportPreviewState({ isOpen: false, fileName: '', rows: [] })}
         onConfirmImport={handleConfirmImportFromPreview}
       />
+
+      {/* Modal Tạo Quá Trình Làm Việc Hàng Loạt */}
+      {isBulkWorkHistoryOpen && (
+        <BulkWorkHistoryModal
+          isOpen={true}
+          selectedEmployees={employees.filter(e => selectedEmpIds.has(e.id))}
+          departments={departments}
+          positions={positions}
+          defaultMonthKey={
+            settings
+              ? `${settings.currentYear}-${String(settings.currentMonth).padStart(2, '0')}`
+              : new Date().toISOString().slice(0, 7)
+          }
+          onClose={() => setIsBulkWorkHistoryOpen(false)}
+          onConfirm={(updatedList, summaryDetail) => {
+            if (onBatchUpdateEmployees) {
+              onBatchUpdateEmployees(updatedList, summaryDetail);
+            } else if (onUpdateEmployee) {
+              updatedList.forEach(emp => onUpdateEmployee(emp));
+            }
+            setIsBulkWorkHistoryOpen(false);
+            setSelectedEmpIds(new Set());
+            const msg = `Đã tạo quá trình làm việc hàng loạt cho ${updatedList.length} người lao động (${summaryDetail}).`;
+            setBulkNotice(msg);
+            window.setTimeout(() => setBulkNotice(prev => (prev === msg ? null : prev)), 6000);
+          }}
+        />
+      )}
     </div>
   );
 };
