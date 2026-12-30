@@ -48,7 +48,7 @@ import { exportEmployeesToExcel, downloadEmployeeTemplate, readEmployeeExcel, Pa
 import { useAuthRole } from '../context/AuthRoleContext';
 import { PrintEmployeesModal } from '../components/PrintEmployeesModal';
 import { PrintBatchContractsModal, DocumentType } from '../components/PrintBatchContractsModal';
-import { EmployeeImportPreviewModal } from '../components/EmployeeImportPreviewModal';
+import { EmployeeImportPreviewModal, EmployeeImportConfirmPayload } from '../components/EmployeeImportPreviewModal';
 import { PeriodOverlapAlert } from '../components/PeriodOverlapAlert';
 import { BulkWorkHistoryModal } from '../components/BulkWorkHistoryModal';
 
@@ -62,7 +62,7 @@ interface EmployeesViewProps {
   onEditEmployee: (employee: Employee) => void;
   onDeleteEmployee: (id: string) => void;
   onBatchDeleteEmployees?: (ids: string[]) => void;
-  onImportEmployees: (newEmployees: Partial<Employee>[]) => void;
+  onImportEmployees: (payload: EmployeeImportConfirmPayload) => void;
   onUpdateEmployeeSalary?: (employeeId: string, newSalary: number) => void;
   onUpdateEmployee?: (employee: Employee) => void;
   onBatchUpdateEmployees?: (employees: Employee[], summaryDetail?: string) => void;
@@ -696,12 +696,19 @@ export const EmployeesView: React.FC<EmployeesViewProps> = ({
     }
   };
 
-  const handleConfirmImportFromPreview = (validEmployees: Partial<Employee>[]) => {
-    if (validEmployees.length === 0) return;
-    onImportEmployees(validEmployees);
+  const handleConfirmImportFromPreview = (payload: EmployeeImportConfirmPayload) => {
+    const addedCount = payload.newEmployees.length;
+    const updatedCount = payload.updatedEmployees.length;
+    if (addedCount === 0 && updatedCount === 0) return;
+
+    onImportEmployees(payload);
     setImportPreviewState({ isOpen: false, fileName: '', rows: [] });
-    setImportNotification(`Đã nhập thành công ${validEmployees.length} nhân viên từ file Excel!`);
-    window.setTimeout(() => setImportNotification(null), 4500);
+
+    const parts: string[] = [];
+    if (addedCount > 0) parts.push(`thêm mới ${addedCount} nhân viên`);
+    if (updatedCount > 0) parts.push(`cập nhật ${updatedCount} nhân viên`);
+    setImportNotification(`Đã ${parts.join(' và ')} từ file Excel!`);
+    window.setTimeout(() => setImportNotification(null), 5000);
   };
 
   return (

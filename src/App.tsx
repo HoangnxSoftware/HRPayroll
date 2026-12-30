@@ -16,6 +16,7 @@ import {
   SalaryDisbursement
 } from './types';
 import { calculateEmployeePayroll, isEmployeeActiveInMonth } from './utils/payrollCalculator';
+import { EmployeeImportConfirmPayload } from './components/EmployeeImportPreviewModal';
 import {
   FullPayrollData,
   importFullDataFromGoogleSheets,
@@ -1084,14 +1085,16 @@ function PayrollAppContent() {
     logActivity('Người lao động', 'Xóa hàng loạt', `Xóa hàng loạt ${ids.length} nhân viên`);
   };
 
-  const handleImportEmployees = (imported: Partial<Employee>[]) => {
+  const handleImportEmployees = (payload: EmployeeImportConfirmPayload) => {
     const baseTimestamp = Date.now();
-    const newItems: Employee[] = imported.map((imp, idx) => {
+    const { newEmployees: importedNew, updatedEmployees: importedUpdates } = payload;
+
+    const newItems: Employee[] = importedNew.map((imp, idx) => {
       const cleanCccd = (imp.idCardNumber || '').trim();
       return {
         id: `emp-${baseTimestamp}-${idx}`,
         employeeCode: imp.employeeCode || `NV-${1000 + idx}`,
-        fullName: (imp.fullName || '').trim() || 'Chưa đặt tên',
+        fullName: (imp.fullName || '').trim().toLocaleUpperCase('vi-VN') || 'CHƯA ĐẶT TÊN',
         gender: imp.gender || 'Nam',
         nationality: (imp.nationality || '').trim() || 'Việt Nam',
         idCardNumber: cleanCccd,
@@ -1115,8 +1118,48 @@ function PayrollAppContent() {
       };
     });
 
-    setEmployees(prev => [...prev, ...newItems]);
-    logActivity('Người lao động', 'Nhập Excel', `Nhập từ Excel ${newItems.length} nhân viên`);
+    const updateMap = new Map(importedUpdates.map(u => [u.existingId, u]));
+
+    setEmployees(prev => {
+      const mergedExisting = prev.map(emp => {
+        const update = updateMap.get(emp.id);
+        if (!update) return emp;
+
+        const nextEmp: Employee = { ...emp, ...update.data };
+        // Giữ nguyên định danh, quá trình làm việc và các mốc trạng thái cũ nếu không có dữ liệu thay thế
+        nextEmp.id = emp.id;
+        nextEmp.workHistory = emp.workHistory;
+        if (nextEmp.fullName) {
+          nextEmp.fullName = nextEmp.fullName.trim().toLocaleUpperCase('vi-VN');
+        }
+        if (nextEmp.idCardNumber) {
+          nextEmp.idCardNumber = nextEmp.idCardNumber.trim();
+        }
+        return nextEmp;
+      });
+      return newItems.length > 0 ? [...mergedExisting, ...newItems] : mergedExisting;
+    });
+
+    const summaryParts: string[] = [];
+    if (newItems.length > 0) summaryParts.push(`thêm mới ${newItems.length} NV`);
+    if (importedUpdates.length > 0) summaryParts.push(`cập nhật ${importedUpdates.length} NV`);
+    const updateDetails = importedUpdates
+      .slice(0, 10)
+      .map(u => {
+        const existing = employees.find(e => e.id === u.existingId);
+        const label = existing ? `${existing.fullName} (${existing.employeeCode})` : u.existingId;
+        const fields = u.changedFields.map(f => f.label).join(', ');
+        return `${label}: [${fields}]`;
+      })
+      .join('; ');
+    const extraCount = importedUpdates.length > 10 ? ` (+${importedUpdates.length - 10} NV khác)` : '';
+
+    logActivity(
+      'Người lao động',
+      'Nhập Excel',
+      `Nhập Excel: ${summaryParts.join(', ')}`,
+      updateDetails ? `Cập nhật: ${updateDetails}${extraCount}` : undefined
+    );
   };
 
   const handleUpdateEmployeeSalary = (employeeId: string, newSalary: number) => {

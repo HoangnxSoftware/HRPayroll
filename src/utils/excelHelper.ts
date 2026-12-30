@@ -34,6 +34,7 @@ export interface ParsedEmployeeImportRow {
     workStatusMatched: boolean;
     salaryBasisMatched: boolean;
   };
+  presentFields?: Partial<Record<keyof Employee, boolean>>;
 }
 
 const normalizeExcelKey = (val: unknown): string => {
@@ -581,6 +582,34 @@ export const readEmployeeExcel = async (
               : `NV-${1000 + index}`;
           }
 
+          const hasVal = (f: { raw: any; formatted: string }) =>
+            String(f.formatted || '').trim() !== '' || String(f.raw ?? '').trim() !== '';
+
+          const presentFields: Partial<Record<keyof Employee, boolean>> = {
+            employeeCode: hasVal(empCodeField),
+            fullName: hasVal(fullNameField),
+            gender: hasVal(genderField),
+            nationality: hasVal(nationalityField),
+            idCardNumber: Boolean(cleanCccd),
+            birthDate: hasVal(birthDateField),
+            issueDate: hasVal(issueDateField),
+            issuePlace: hasVal(issuePlaceField),
+            address: hasVal(addressField),
+            phoneNumber: hasVal(phoneField),
+            email: hasVal(emailField),
+            departmentId: hasVal(departmentField),
+            positionId: hasVal(positionField),
+            workStatus: hasVal(statusField),
+            startDate: hasVal(startDateField),
+            salaryBasis: hasVal(salaryBasisField),
+            baseSalary: hasVal(baseSalaryField),
+            salaryPercent: hasVal(salaryPercentField),
+            hourlyRate: hasVal(hourlyRateField),
+            bankAccount: hasVal(bankAccField),
+            bankName: hasVal(bankNameField),
+            taxId: hasVal(taxIdField)
+          };
+
           parsedRows.push({
             rowIndex: headerRowIdx + index + 2,
             selected: true,
@@ -621,7 +650,8 @@ export const readEmployeeExcel = async (
               positionMatched: posRes.matched,
               workStatusMatched: statusRes.matched,
               salaryBasisMatched: salaryBasisRes.matched
-            }
+            },
+            presentFields
           });
         });
 
